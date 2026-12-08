@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "mode": "live-sepolia-finalized",
+  "phase": "predeploy",
+  "status": "blocked",
+  "launchAuthorized": false,
+  "inputSha256": {
+    "deployments/snapshots/sepolia-v1-2026-12-08-block-12294011.json": "59866febc464891cd156a95bf5110d244e94882da29141c2417a81cd30821128",
+    "deployments/handoff.json": "a3d8c883a59ab528ac05e88ff49ba5e1ae99fc5ea7e63e7aed97f1f8cb60877a",
+    "deployments/abi/ImdChristmasTree.json": "9891ef4a156fb9eea0e45f3ee051f706e98e35187adc09fef23137c6832abb32",
+    "web/public/abi/ImdChristmasTree.json": "9891ef4a156fb9eea0e45f3ee051f706e98e35187adc09fef23137c6832abb32",
+    "web/public/slots/slots-v1.json": "e8b16598b7864600bfb8335ce697cf065409d7954572bcf8b4aa48b835aadec7",
+    "deployments/abi/v2/ImdChristmasTreeV2.json": "7675b075c919410f422b8caa86b94811636baccd790c0c6928a0dff3fd35d75e",
+    "src/v2/ImdChristmasTreeV2.sol": "14ae2b76e990d80e1dfad2c7a7685384306191b5dc880c15867beb627d427083"
+  },
+  "block": {
+    "number": 12295634,
+    "hash": "0x51b2f15d12ee4c78663773d21103a38ea39b5be37c6969c02c4ca9479f32c5dc",
+    "timestamp": "1796735688",
+    "utc": "2026-12-08T13:14:48.000Z"
+  },
+  "reasons": [
+    "Missing explicit owner terms JSON",
+    "Missing exact published judging policy bytes"
+  ],
+  "baselineBlock": {
+    "hash": "0xeca1aa71083c857f0b963ac8093ccd9fefa4683554e345105e842e40487bee7f",
+    "number": 12294011,
+    "timestamp": "1796714964",
+    "utc": "2026-12-08T07:29:24.000Z"
+  },
+  "v1Contract": "11155111:0xfb0c33907d902e7cc49fad5ce36b2ebc95072d6f",
+  "provider": "publicnode",
+  "v1BloomAudit": {
+    "pinnedBaselineHeaders": 5827,
+    "suffix": {
+      "headersChecked": 1623,
+      "bloomPositiveBlocks": 252,
+      "receiptsChecked": 34885
+    }
+  },
+  "v1InventorySha256": "505d907b5f4ed043be1670f9ec7b9a485989dadb25d7b0ca34b730d11b63a4c7"
+}

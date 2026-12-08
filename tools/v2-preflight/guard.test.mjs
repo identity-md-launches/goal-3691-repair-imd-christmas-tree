@@ -1,3 +1,4 @@
+import { readRuntime, contractVersion } from "../../web/tools/judging/versions.mjs";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -166,7 +167,7 @@ test("unknown V2 identity fails before trying ABI getters", async () => {
   } };
   await assert.rejects(checkV2(rpc, baseline.block, synthetic.judge, "frozen", abi, terms, baseline, {}), /Unrecognized/);
   await assert.rejects(checkV2(rpc, baseline.block, baseline.identity.address, "frozen", abi, terms, baseline, {}), /distinct/);
-  assert.throws(() => checkRuntime(`0x${"00".repeat(13408)}`), /immutable/);
+  assert.throws(() => checkRuntime(`0x${"00".repeat(13394)}`), /immutable/);
 });
 
 // Optional compiler-backed synthetic test. The file is the unpatched solc
@@ -176,7 +177,7 @@ test("synthetic V2 ABI verification with compiler-backed runtime", { skip: !proc
   const ref = { blockHash: baseline.block.hash, requireCanonical: true };
   const runtime = Buffer.from(readFileSync(process.env.V2_TEST_RUNTIME, "utf8").trim().replace(/^0x/, ""), "hex");
   const ownerWord = encodeAbiParameters([{ type: "address" }], [OWNER]).slice(2);
-  for (const offset of [1481, 3511, 10916]) runtime.write(ownerWord, offset, 32, "hex");
+  for (const offset of [1481, 3511, 10902]) runtime.write(ownerWord, offset, 32, "hex");
   const selectors = new Map(abi.filter(({ type }) => type === "function").map((entry) => [toFunctionSelector(entry), entry]));
   const views = { ...terms, ...Object.fromEntries(["prices", "SLOT_COUNT", "MAX_WISH_BYTES", "MAX_DEADLINE_DELAY",
     "MAX_SETTLEMENT_WINDOW"].map((name) => [name, baseline.state.raw[name]])),
@@ -207,6 +208,9 @@ test("synthetic V2 ABI verification with compiler-backed runtime", { skip: !proc
     },
   };
   const check = (phase) => checkV2(rpc, baseline.block, address, phase, abi, terms, baseline, {});
+  const judgingClient = { request: ({ method, params }) => rpc.one(method, ...params) };
+  const judgeRuntime = () => readRuntime(judgingClient, contractVersion(2), address, ref.blockHash);
+  assert.equal((await judgeRuntime()).runtimeCodeKeccak256, checkRuntime(`0x${runtime.toString("hex")}`));
   await check("frozen");
   views.termsFrozen = false;
   await check("configured");
@@ -225,8 +229,10 @@ test("synthetic V2 ABI verification with compiler-backed runtime", { skip: !proc
   await assert.rejects(check("configured"), /result count/);
   rpc.batch = completeBatch;
   runtime[1481] ^= 1;
+  await assert.rejects(judgeRuntime, /UNSUPPORTED_CONTRACT/);
   await assert.rejects(check("configured"), /immutable fee beneficiary/);
   runtime[1481] ^= 1;
   runtime[0] ^= 1;
+  await assert.rejects(judgeRuntime, /UNSUPPORTED_CONTRACT/);
   await assert.rejects(check("configured"), /Reviewed V2 runtime code/);
 });

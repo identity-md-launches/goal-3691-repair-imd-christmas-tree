@@ -1,3 +1,4 @@
+import { v2Runtime } from "./runtime-pin.mjs";
 import { readFileSync } from "node:fs";
 import { blockAt, bloomContains, inventory } from "../sepolia-snapshot/inventory.mjs";
 import { digest, equal, sha256 } from "../sepolia-snapshot/reconcile.mjs";
@@ -42,7 +43,7 @@ export function loadInputs(hashes) {
   const abi = JSON.parse(load(ABI_V2));
   equal(hashes[ABI_V2], "7675b075c919410f422b8caa86b94811636baccd790c0c6928a0dff3fd35d75e", "Pinned V2 ABI");
   load(SOURCE_V2);
-  equal(hashes[SOURCE_V2], "265e4bd9b37c7f3a73481ed46d5e4c7579c735b14926b05ba9ac476fc3e6d9b5", "Pinned V2 source");
+  equal(hashes[SOURCE_V2], v2Runtime.sourceSha256, "Pinned V2 source");
   return { baseline, abi, slotHash: `0x${hashes[SLOT_FILE]}` };
 }
 

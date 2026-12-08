@@ -58,7 +58,7 @@ Supply PublicNode first for that command by leaving `SEPOLIA_RPC_URL` unset. If 
 
 ## Runtime pin and offline checks
 
-V2 source and ABI were taken from commit `83af69331befac93a993da5a65a91a89484b1691`. Reproduce the pin with Solidity `0.8.30+commit.73712a01`, source key `src/v2/ImdChristmasTreeV2.sol`, optimizer enabled with 200 runs, Cancun EVM and metadata bytecode hash `none`. Request `abi` and `evm.deployedBytecode` from standard JSON compilation. The emitted ABI entries match the checked-in ABI after disregarding entry order and object-key order. The emitted runtime is 13,408 bytes. Its zero-filled immutable references are 32-byte words at offsets 1481, 3511 and 10916. Its Keccak-256 is `0x19b4d84d31e31e186b12cb0679c77dfc41ebd42b80080e19b8b22e8536757fe6`. The guard verifies each immutable word before zeroing it to check the hash. Similar ABI, a proxy or different build settings cannot substitute for this identity.
+The V2 source SHA-256 is `14ae2b76e990d80e1dfad2c7a7685384306191b5dc880c15867beb627d427083`. The ABI SHA-256 is `7675b075c919410f422b8caa86b94811636baccd790c0c6928a0dff3fd35d75e`. Reproduce the pin with Solidity `0.8.30+commit.73712a01`, source key `src/v2/ImdChristmasTreeV2.sol`, optimizer enabled with 200 runs, Cancun EVM and metadata bytecode hash `none`. Request `abi` and `evm.deployedBytecode` from standard JSON compilation. The emitted ABI entries match the checked-in ABI after disregarding entry order and object-key order. The emitted runtime is 13,394 bytes. Its zero-filled immutable references are 32-byte words at offsets 1481, 3511 and 10902. Its Keccak-256 is `0x20d7044eaf7bfe59bbe24fe638629678bacf078e34ec888e57541dc14845c7c5`. The guard verifies each immutable word before zeroing it to check the hash. Similar ABI, a proxy or different build settings cannot substitute for this identity.
 
 With the pinned `solc` binary and `jq` available, generate the optional runtime test input in the scratch directory.
 
@@ -77,7 +77,7 @@ jq -n --rawfile source src/v2/ImdChristmasTreeV2.sol '{
 solc --standard-json < test/scratch/v2-solc-input.json > test/scratch/v2-solc-output.json
 jq -er '.contracts["src/v2/ImdChristmasTreeV2.sol"].ImdChristmasTreeV2.evm.deployedBytecode.object' \
   test/scratch/v2-solc-output.json > test/scratch/v2-runtime.hex
-V2_TEST_RUNTIME=test/scratch/v2-runtime.hex node --test tools/v2-preflight/guard.test.mjs tools/sepolia-snapshot/snapshot.test.mjs
+V2_TEST_RUNTIME=test/scratch/v2-runtime.hex node --test tools/v2-preflight/guard.test.mjs tools/sepolia-snapshot/snapshot.test.mjs web/tools/judging/core.test.mjs
 ```
 
 The unit tests label the empty-state path as synthetic and stub the finalized RPC and collector for it. The existing collector tests exercise RPC batch completeness, log coverage and replay. Production verification still requires a finalized deployment, owner-approved values and live contract-flow evidence.

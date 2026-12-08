@@ -1,7 +1,7 @@
 // Run after `vite build`: hashes every exported file in dist (except the manifest itself) and
 // writes dist/imd-deployment.json, the app's runtime deployment configuration.
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { verifyReleaseAssets } from "./build-assets.mjs";
@@ -9,11 +9,10 @@ import { buildManifest } from "./deployment.mjs";
 
 const dist = fileURLToPath(new URL("../dist", import.meta.url));
 verifyReleaseAssets(new URL("../dist/", import.meta.url));
-// The pinned Vite plugin still emits these unused legacy files.
-rmSync(join(dist, "basis"), { recursive: true, force: true });
 const MAX_ASSETS = 128, MAX_FILE = 8 * 1024 * 1024, MAX_TOTAL = 24 * 1024 * 1024;
 const walk = (d) => readdirSync(d).flatMap((n) => { const p = join(d, n); return statSync(p).isDirectory() ? walk(p) : [p]; });
 const files = walk(dist).map((p) => relative(dist, p).split(sep).join("/")).filter((p) => p !== "imd-deployment.json").sort();
+if (files.some((path) => path.startsWith("basis/") || path.endsWith(".ktx2"))) throw new Error("Unexpected Basis asset in export");
 let total = 0;
 const assets = files.map((path) => {
   const bytes = readFileSync(join(dist, path));

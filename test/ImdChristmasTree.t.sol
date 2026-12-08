@@ -125,10 +125,11 @@ contract ImdChristmasTreeTest is Test {
         tree.setSettlementWindow(1);
         vm.expectRevert(ImdChristmasTree.Frozen.selector);
         tree.setFailureRule(ImdChristmasTree.FailureRule.KeepOpen);
+        bytes32 newDigest = sha256("new");
         vm.expectRevert(ImdChristmasTree.Frozen.selector);
-        tree.setSlotData(2, sha256("new"));
+        tree.setSlotData(2, newDigest);
         vm.expectRevert(ImdChristmasTree.Frozen.selector);
-        tree.setJudgingPolicy(sha256("new"), "");
+        tree.setJudgingPolicy(newDigest, "");
         vm.stopPrank();
         (uint16 version, bytes32 digest) = tree.slotData();
         assertEq(version, 1);

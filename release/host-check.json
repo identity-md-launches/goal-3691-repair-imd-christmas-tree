@@ -1,0 +1,375 @@
+{
+  "authoritativeRepairURL": null,
+  "testedURL": "https://imd-christmas-tree-hang-an-ornam.imd.site/",
+  "testedAt": "2026-12-08T13:43:37.651Z",
+  "sourceCommit": "8a3ce480c837506a85f668e614ebbcc66e5c747c",
+  "expectedManifestSha256": "321dda1f28ca8507aa1cfce630839277a65a732a19e969c0434424c285801962",
+  "servedCID": "bafybeihrr76wpv4kekksr2ducquuewkgm3g3ujr6ye7bozzb5mdziwhc2u",
+  "servedManifestSha256": "6fd4dee4ad45adcd8630edd89214173f740e89da47ab3da3623d859e154c6c2e",
+  "hostingJob": "https://api.imd.fun/jobs/7907705e-0dab-4b8b-ae67-61274323b8b3",
+  "jobHost": false,
+  "jobSite": null,
+  "continuationPreflight": [
+    {
+      "code": "invalid_input",
+      "detail": "this job is still running; continue it when it has finished"
+    }
+  ],
+  "browserVersion": "159.0.8154.6",
+  "files": [
+    {
+      "path": "abi/ImdChristmasTree.json",
+      "matched": true
+    },
+    {
+      "path": "assets/index-BvBvodWF.css",
+      "matched": false,
+      "response": "HTTP 404"
+    },
+    {
+      "path": "assets/index-DKEdRaWe.js",
+      "matched": false,
+      "response": "HTTP 404"
+    },
+    {
+      "path": "assets/rolldown-runtime-BLXQ4ufn.js",
+      "matched": true
+    },
+    {
+      "path": "assets/three-ReNzQGge.js",
+      "matched": false,
+      "response": "HTTP 404"
+    },
+    {
+      "path": "assets/vendor-CzOBdfgW.js",
+      "matched": false,
+      "response": "HTTP 404"
+    },
+    {
+      "path": "favicon.svg",
+      "matched": true
+    },
+    {
+      "path": "index.html",
+      "matched": false,
+      "response": "served SHA-256 9821221395c28e2818725fa8f45eabbc15f98b0606047687684919bf6c61907c, expected 89d7283fcff7a16efb8c0ce3cd2ea0d4ca14ae0d1522ccb425535bcfddcfed26"
+    },
+    {
+      "path": "licenses/Apache-2.0.txt",
+      "matched": false,
+      "response": "HTTP 404"
+    },
+    {
+      "path": "licenses/Better-Interface-MIT.txt",
+      "matched": false,
+      "response": "HTTP 404"
+    },
+    {
+      "path": "licenses/CC-BY-4.0.txt",
+      "matched": false,
+      "response": "HTTP 404"
+    },
+    {
+      "path": "licenses/RainbowKit-MIT.txt",
+      "matched": false,
+      "response": "HTTP 404"
+    },
+    {
+      "path": "licenses/build-licenses.txt",
+      "matched": false,
+      "response": "HTTP 404"
+    },
+    {
+      "path": "licenses/bundled-software.txt",
+      "matched": false,
+      "response": "HTTP 404"
+    },
+    {
+      "path": "licenses/meshoptimizer-0.22.txt",
+      "matched": false,
+      "response": "HTTP 404"
+    },
+    {
+      "path": "models/balsam-fir-lod0.bin",
+      "matched": false,
+      "response": "HTTP 404"
+    },
+    {
+      "path": "models/balsam-fir-lod0.gltf",
+      "matched": false,
+      "response": "HTTP 404"
+    },
+    {
+      "path": "models/balsam-fir-lod1.bin",
+      "matched": false,
+      "response": "HTTP 404"
+    },
+    {
+      "path": "models/balsam-fir-lod1.gltf",
+      "matched": false,
+      "response": "HTTP 404"
+    },
+    {
+      "path": "models/fir-bark-normal.webp",
+      "matched": false,
+      "response": "HTTP 404"
+    },
+    {
+      "path": "models/fir-bark.webp",
+      "matched": false,
+      "response": "HTTP 404"
+    },
+    {
+      "path": "models/fir-needles.webp",
+      "matched": false,
+      "response": "HTTP 404"
+    },
+    {
+      "path": "notices.html",
+      "matched": false,
+      "response": "HTTP 404"
+    },
+    {
+      "path": "og.png",
+      "matched": false,
+      "response": "served SHA-256 2b07809fd0a7793e45c22a45a9337a5824dc2aa6798e27da314848a18f4f763e, expected 56dd9faf2d3fc2d1697cbb0c18c66ff0de48c97a5c580d3564f6adbda2e22ed0"
+    },
+    {
+      "path": "slots/slots-v1.json",
+      "matched": true
+    },
+    {
+      "path": "imd-deployment.json",
+      "matched": false,
+      "response": "served SHA-256 6fd4dee4ad45adcd8630edd89214173f740e89da47ab3da3623d859e154c6c2e, expected 321dda1f28ca8507aa1cfce630839277a65a732a19e969c0434424c285801962"
+    }
+  ],
+  "browserRuns": [
+    {
+      "profile": "desktop",
+      "mode": "live-route",
+      "requestedFixture": null,
+      "httpStatus": 200,
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "dpr": 1,
+        "canvasWidth": 1440,
+        "canvasHeight": 900,
+        "touchPoints": 0
+      },
+      "fixtureLabel": null,
+      "cspBlockedBlobFetches": 6,
+      "loaderTextureErrors": 6,
+      "failedChecks": [
+        "WebGL fir LODs have decoded material maps",
+        "clean network, page, console and CSP evidence"
+      ],
+      "passed": false
+    },
+    {
+      "profile": "desktop",
+      "mode": "synthetic-fixture",
+      "requestedFixture": 0,
+      "httpStatus": 200,
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "dpr": 1,
+        "canvasWidth": 1440,
+        "canvasHeight": 900,
+        "touchPoints": 0
+      },
+      "fixtureLabel": null,
+      "cspBlockedBlobFetches": 6,
+      "loaderTextureErrors": 6,
+      "failedChecks": [
+        "WebGL fir LODs have decoded material maps",
+        "visible synthetic label and loaded instance count",
+        "clean network, page, console and CSP evidence"
+      ],
+      "passed": false
+    },
+    {
+      "profile": "desktop",
+      "mode": "synthetic-fixture",
+      "requestedFixture": 100,
+      "httpStatus": 200,
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "dpr": 1,
+        "canvasWidth": 1440,
+        "canvasHeight": 900,
+        "touchPoints": 0
+      },
+      "fixtureLabel": null,
+      "cspBlockedBlobFetches": 6,
+      "loaderTextureErrors": 6,
+      "failedChecks": [
+        "WebGL fir LODs have decoded material maps",
+        "visible synthetic label and loaded instance count",
+        "clean network, page, console and CSP evidence"
+      ],
+      "passed": false
+    },
+    {
+      "profile": "desktop",
+      "mode": "synthetic-fixture",
+      "requestedFixture": 10000,
+      "httpStatus": 200,
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "dpr": 1,
+        "canvasWidth": 1440,
+        "canvasHeight": 900,
+        "touchPoints": 0
+      },
+      "fixtureLabel": null,
+      "cspBlockedBlobFetches": 6,
+      "loaderTextureErrors": 6,
+      "failedChecks": [
+        "WebGL fir LODs have decoded material maps",
+        "visible synthetic label and loaded instance count",
+        "clean network, page, console and CSP evidence"
+      ],
+      "passed": false
+    },
+    {
+      "profile": "desktop",
+      "mode": "reduced-motion-live",
+      "requestedFixture": null,
+      "httpStatus": 200,
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "dpr": 1,
+        "canvasWidth": 1440,
+        "canvasHeight": 900,
+        "touchPoints": 0
+      },
+      "fixtureLabel": null,
+      "cspBlockedBlobFetches": 6,
+      "loaderTextureErrors": 6,
+      "failedChecks": [
+        "WebGL fir LODs have decoded material maps",
+        "clean network, page, console and CSP evidence"
+      ],
+      "passed": false
+    },
+    {
+      "profile": "mobile",
+      "mode": "live-route",
+      "requestedFixture": null,
+      "httpStatus": 200,
+      "viewport": {
+        "width": 390,
+        "height": 844,
+        "dpr": 3,
+        "canvasWidth": 682,
+        "canvasHeight": 1477,
+        "touchPoints": 1
+      },
+      "fixtureLabel": null,
+      "cspBlockedBlobFetches": 6,
+      "loaderTextureErrors": 6,
+      "failedChecks": [
+        "WebGL fir LODs have decoded material maps",
+        "clean network, page, console and CSP evidence"
+      ],
+      "passed": false
+    },
+    {
+      "profile": "mobile",
+      "mode": "synthetic-fixture",
+      "requestedFixture": 0,
+      "httpStatus": 200,
+      "viewport": {
+        "width": 390,
+        "height": 844,
+        "dpr": 3,
+        "canvasWidth": 682,
+        "canvasHeight": 1477,
+        "touchPoints": 1
+      },
+      "fixtureLabel": null,
+      "cspBlockedBlobFetches": 6,
+      "loaderTextureErrors": 6,
+      "failedChecks": [
+        "WebGL fir LODs have decoded material maps",
+        "visible synthetic label and loaded instance count",
+        "clean network, page, console and CSP evidence"
+      ],
+      "passed": false
+    },
+    {
+      "profile": "mobile",
+      "mode": "synthetic-fixture",
+      "requestedFixture": 100,
+      "httpStatus": 200,
+      "viewport": {
+        "width": 390,
+        "height": 844,
+        "dpr": 3,
+        "canvasWidth": 682,
+        "canvasHeight": 1477,
+        "touchPoints": 1
+      },
+      "fixtureLabel": null,
+      "cspBlockedBlobFetches": 6,
+      "loaderTextureErrors": 6,
+      "failedChecks": [
+        "WebGL fir LODs have decoded material maps",
+        "visible synthetic label and loaded instance count",
+        "clean network, page, console and CSP evidence"
+      ],
+      "passed": false
+    },
+    {
+      "profile": "mobile",
+      "mode": "synthetic-fixture",
+      "requestedFixture": 10000,
+      "httpStatus": 200,
+      "viewport": {
+        "width": 390,
+        "height": 844,
+        "dpr": 3,
+        "canvasWidth": 682,
+        "canvasHeight": 1477,
+        "touchPoints": 1
+      },
+      "fixtureLabel": null,
+      "cspBlockedBlobFetches": 6,
+      "loaderTextureErrors": 6,
+      "failedChecks": [
+        "WebGL fir LODs have decoded material maps",
+        "visible synthetic label and loaded instance count",
+        "clean network, page, console and CSP evidence"
+      ],
+      "passed": false
+    },
+    {
+      "profile": "mobile",
+      "mode": "reduced-motion-live",
+      "requestedFixture": null,
+      "httpStatus": 200,
+      "viewport": {
+        "width": 390,
+        "height": 844,
+        "dpr": 3,
+        "canvasWidth": 682,
+        "canvasHeight": 1477,
+        "touchPoints": 1
+      },
+      "fixtureLabel": null,
+      "cspBlockedBlobFetches": 6,
+      "loaderTextureErrors": 6,
+      "failedChecks": [
+        "WebGL fir LODs have decoded material maps",
+        "clean network, page, console and CSP evidence"
+      ],
+      "passed": false
+    }
+  ]
+}

@@ -26,7 +26,7 @@ export const controls = {
   positive: "exact export bytes under the observed host CSP",
   "wrong-label": "banner text altered so it no longer says 'synthetic ornaments'",
   "zero-uninitialized": "glTF models answer 404, so the fixture banner shows while the scene never initializes",
-  "count-mismatch": "after load the scene is repopulated with one ornament fewer (one more at zero) than the banner",
+  "count-mismatch": "the visible rendered count disagrees with the real instance population",
   "missing-textures": "WebP textures answer 404",
   "enabled-writes": "the disabled attribute is stripped from Buy buttons",
   "csp-strict": "observed CSP minus 'wasm-unsafe-eval', blocking the meshopt WebAssembly decoder",
@@ -59,17 +59,20 @@ async function inventory(root) {
 
 // Runs before the app's module script (classic, same-origin, allowed by script-src 'self').
 const mutators = {
-  "count-mismatch": `(() => {
-    const n = Number(new URLSearchParams(location.search).get("fixture"));
-    if (!Number.isFinite(n)) return;
-    const timer = setInterval(() => {
-      const t = window.__tree;
-      if (!t || !t.soldSlots || t.soldSlots.length !== n || !(t.ornamentLod?.levels?.length > 0)) return;
-      clearInterval(timer);
-      const m = n > 0 ? n - 1 : 1;
-      t.setOrnaments(Array.from({ length: m }, (_, i) => ({ slot: i, kind: 1, color: 0xc8102e, owner: "0x0", wish: "" })));
-    }, 50);
-  })();`,
+  "wrong-label": `new MutationObserver(() => {
+    const banner = document.querySelector(".fixture");
+    for (const text of banner?.childNodes ?? []) {
+      if (text.nodeType === Node.TEXT_NODE && text.data.includes("synthetic ornaments")) {
+        text.data = text.data.replace("synthetic ornaments", "sample ornaments");
+      }
+    }
+  }).observe(document, { childList: true, characterData: true, subtree: true });`,
+  "count-mismatch": `new MutationObserver(() => {
+    const label = document.querySelector('[data-testid="rendered-count"]');
+    const count = Number(new URLSearchParams(location.search).get("fixture"));
+    const wrong = (count ? count - 1 : 1).toLocaleString("en-US");
+    if (label && label.textContent !== "…" && label.textContent !== wrong) label.textContent = wrong;
+  }).observe(document, { childList: true, characterData: true, subtree: true });`,
   "enabled-writes": `setInterval(() => {
     for (const b of document.querySelectorAll("button[disabled]")) if (/^\\s*buy\\b/i.test(b.textContent)) b.disabled = false;
   }, 20);`,
@@ -106,10 +109,6 @@ export async function startServer({ dist, control = "positive", csp }) {
     let altered = false;
     if (path === "/index.html" && mutators[control]) {
       bytes = Buffer.from(bytes.toString("utf8").replace("<head>", '<head>\n    <script src="./__harness/mutate.js"></script>'));
-      altered = true;
-    }
-    if (control === "wrong-label" && /\.js$/.test(path) && bytes.includes("synthetic ornaments, not chain state")) {
-      bytes = Buffer.from(bytes.toString("utf8").replaceAll("synthetic ornaments, not chain state", "sample ornaments, not chain state"));
       altered = true;
     }
     return finish(200, bytes, mime[extname(file).toLowerCase()] ?? "application/octet-stream", altered);

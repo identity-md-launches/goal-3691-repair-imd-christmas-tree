@@ -65,7 +65,7 @@ node --test web/tools/hosted-check/adapter.test.mjs
 | --- | --- | --- |
 | `wrong-label` | banner says "sample ornaments" | visible synthetic label and loaded instance count |
 | `zero-uninitialized` | `.gltf` → 404 on `?fixture=0` | decoded fir maps, and label/instance count (zero without a scene) |
-| `count-mismatch` | scene repopulated with N−1 after load | label/instance count, or stability at the sample boundary |
+| `count-mismatch` | displayed rendered count differs from the actual population by one | label/instance count, or stability at the sample boundary |
 | `missing-textures` | `.webp` → 404 | decoded fir maps, model textures served, clean evidence |
 | `enabled-writes` | `disabled` stripped from Buy buttons | fixture transaction controls disabled |
 | `csp-strict` | observed CSP minus `'wasm-unsafe-eval'` | clean evidence (a `securitypolicyviolation` event) |

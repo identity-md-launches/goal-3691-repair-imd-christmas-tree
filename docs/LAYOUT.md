@@ -6,16 +6,16 @@ The imported site and contract are from the latest published frontend repository
 
 | File | Responsibility |
 | --- | --- |
-| `web/src/scene/TreeScene.ts` | Owns the scene, camera, OrbitControls, lighting, bloom, snow, gifts, topper and horizontal snow ground. `loadTree` attaches the two fir levels at distances 0 and 22. `setOrnaments` batches confirmed ornaments by kind into near and far instanced meshes. The marker layer is also instanced. `pickAt` builds a ray in camera space with Raycaster and resolves it against slot coordinates independently of ornament LOD. |
-| `web/src/scene/slots.ts` | Reads the slots and resolves picks against their centres, including the tie-break for clustered slots. The zero-based array index is the contract slot ID. |
-| `web/public/slots/slots-v1.json` | Version 1 slot data for IDs 0–9999, ordered from the top of the tree down. Each record contains branch contact XYZ, ornament centre XYZ and Euler XYZ rotation in radians. The distributed bytes are used for the slot commitment. |
-| `web/scripts/build-assets.mjs` | Generates both compressed GLBs and derives the numbered slots from the pinned `web/assets-src/balsam-fir.glb` using a seeded sampler on trunk and branch triangles. Asset rebuilds can change the slot commitment. |
-| `web/public/models/balsam-fir-lod0.glb`, `web/public/models/balsam-fir-lod1.glb` | Near and far variants of Balsam Fir by vinish.dev, CC BY 4.0. Geometry uses meshopt and textures use KTX2/Basis. The woody mesh is preserved in both LODs. |
-| `web/src/config.ts`, `web/src/App.tsx` | Configuration defines relative model and slot URLs and attribution. The app creates the scene, loads its assets, applies confirmed ornaments and handles slot focus and selection. |
-| `web/vite.config.ts` | Bundles dependencies locally and copies the Basis JS and WASM from Three.js to the same-origin `basis/` directory. `TreeScene.loadTree` connects KTX2Loader and MeshoptDecoder to GLTFLoader. |
-| `web/src/styles.css` | Sizes the canvas and overlay UI, including the mobile panel. |
+| `web/src/scene/TreeScene.ts` | Frames the tree between the header and panel. Renders two fir LODs, reflective instanced ornaments, snow, garlands and star. Reset fits the front view to the current viewport. |
+| `web/src/scene/selection.ts` | Ranks projected slot centres in CSS pixels. Each candidate must be visible past the woody mesh and outside UI. Nearby alternatives open a numbered chooser. |
+| `web/src/scene/courtyard.ts`, `frogs.ts` | Build the lantern-lit courtyard, planted paths, gifts and articulated frogs. The far frog representation batches each coloured joint and preserves activity props. |
+| `web/public/slots/slots-v1.json` | Pinned zero-based IDs 0–9999 with branch contact XYZ, ornament centre XYZ and Euler XYZ in radians. |
+| `web/public/models/` | Two meshopt glTFs with external .bin buffers and WebP textures. Full needle coverage on both rendered levels. Attribution and modifications are in the exported notices. |
+| `web/scripts/build-assets.mjs` | Verifies the pinned geometry, textures and slot file before manifest creation. |
+| `web/src/App.tsx`, `web/src/release.ts` | Participant views, versioned V1 balances, transaction status and release-wide action gating. |
+| `web/vite.config.ts` | Bundles frontend code, generates software notices and serves the development manifest. |
 
-The scene uses metres and Three.js right-handed coordinates. +Y is up, X and Z span the ground at Y = 0, and the initial view looks toward the tree from +Z. The fir base is at the origin and the model height is 10.69 m. The initial perspective camera and Reset View use position `(0, 6.2, 17)` and target `(0, 5, 0)`. Vertical field of view is 42°, with clipping planes at 0.05 and 200 m. Slot focus can offset the projection to account for the UI.
+The scene uses metres with +Y up, the trunk at the origin and the front view looking from +Z. The visible stage determines the camera distance and projection offset on every preset.
 
 ## Contract, site and hosting
 

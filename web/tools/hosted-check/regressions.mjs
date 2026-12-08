@@ -26,6 +26,7 @@ export const plan = {
       if (!result.harness.exportBytes.exact) problems.push("served bytes differ from the export");
       for (const row of rows) {
         const id = row.mode === "reduced-motion-live" ? "reduced" : `fixture=${row.fixture}`;
+        if (!row.pass) problems.push(`${id}: probe reported a failed row`);
         if (row.cspEvents.length) problems.push(`${id}: CSP events`);
         if (row.console.some(({ type }) => type === "error")) problems.push(`${id}: console errors`);
         if (row.pageErrors.length || row.failedRequests.length || row.httpErrors.length || row.blockedRequests.length) problems.push(`${id}: network/page errors`);

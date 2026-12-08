@@ -1,9 +1,32 @@
-# IMD Christmas Tree web app
+# Christmas Tree website
 
-Install: `npm ci` in web/. Rebuild assets (model LODs + slot file): `npm run slots`. Build: `npm run build` (typecheck, Vite export to dist, then dist/imd-deployment.json). Tests: `npm test`; browser checks: `node tests/e2e/run.mjs <outDir>`. Preview: `npm run preview` or any static server over dist/.
+The shared fir has 10,000 numbered ornament slots. Drag or pinch to explore the courtyard. Hang shows available slot previews, Find locates existing records, and Account reads legacy V1 credit. Entries are closed independently of the contract launch flag.
 
-Configuration: deployment values come only from deployments/handoff.json and deployments/network.json, emitted into dist/imd-deployment.json, which the app fetches at runtime. Presentation constants are in src/config.ts. No keys or private RPCs. Fixtures: append `#fixture=0|100|10000` (labelled synthetic data). Validation notes: ../docs/frontend-validation.md; design: ../docs/DESIGN.md.
+## Build and preview
 
-Assets: `npm run slots` (scripts/build-assets.mjs) rebuilds both GLB LODs from assets-src/balsam-fir.glb (meshopt geometry, KTX2 textures via the devDependency ktx2-encoder: bark ETC1S, needles and normal map UASTC; LOD1 keeps the Trunk unsimplified) and slots-v1.json. The Basis transcoder is copied same-origin into dist/basis/ by vite.config.ts. Rebuilding the assets changes slots-v1.json's digest, which the owner commits on chain.
+From the repository root, serve the included production export with `python3 -m http.server 4173 --directory dist`. Open the loopback address in a WebGL2 browser. HTTPS hosting serves these same files with index.html at the site root.
 
-Checks: `npm run typecheck`, `npx vitest run` (includes per-LOD branch contact on the exported GLBs, picking, cancellation), and the browser suite `node tests/e2e/run.mjs <outDir> [flows,perf,og]` (set `IMD_VP=desktop` or `mobile` to run one fixture viewport), plus `node tests/e2e/review-fixture.mjs`, which replays the revision-3 review findings against a fully mocked launched-contract RPC (no live chain, no signing). Results are recorded in docs/frontend-validation.md.
+Run `node web/scripts/verify-export.mjs` from the repository root to verify the complete checked-in export offline. The verifier checks every file against the release manifest, including the license texts, and rejects missing, additional or altered files. The static export includes all browser runtime dependencies.
+
+To compile from source, use Node 22.12+ and npm 10. Run `npm ci`, `npm run build` and `npm test` from web. A clean source build needs the packages pinned by the existing lockfile, available from npm or a previously populated npm cache. Build tools and registry tarballs are excluded from the delivery. From the repository root, `node web/scripts/verify-export.mjs web/dist` compares the rebuilt output with the shipped release.
+
+The protected manifests retain their inherited ktx2-encoder declaration. The active build uses external WebP textures and ships no Basis transcoder. The build runs TypeScript, Vite, asset digest verification and manifest generation. The final imd-deployment.json includes a SHA-256 inventory. Its sourceCommit identifies the original V1 contract deployment. The SHA-256 of the entire manifest identifies the frontend export.
+
+## Tests
+
+Run the following from the built checkout's web directory. The browser tests use the Chromium headless shell for the locked Playwright version and its system libraries. The compiler-backed judging tests use native solc 0.8.30. The website runtime requires neither npm nor a compiler on its host.
+
+```sh
+npm test
+node tests/e2e/review-fixture.mjs
+node tests/e2e/csp-export.mjs --fixtures-only
+node tests/e2e/csp-export.mjs --fixtures-only --measure
+```
+
+For one timed sample, append `--viewport mobile --fixture 10000` to the measurement command. The default runs all three populations on both profiles. Each sample uses a fresh browser context with a two-second warmup and at least 30 seconds of foreground frame intervals.
+
+Open `?fixture=0`, `?fixture=100` or `?fixture=10000` for isolated, labelled synthetic records. Each fixture disables wallet connections, chain reads and writes. The browser measurements use animated foreground frames. The reduced-motion run checks still poses, live preference changes, views, touch controls and the slot chooser.
+
+## Assets
+
+`npm run slots` verifies the model and slot SHA-256 pins. The original numbered slot file is an immutable build input. The two glTF files reference external geometry buffers and three same-origin WebP textures. GLTFLoader decodes the geometry with the bundled meshopt decoder. Both overview and close views use the original full-density needle cards with a smaller inner whorl. The overview keeps simplified cones and switches each frog's joint meshes by distance to that frog. Asset credits and software license texts ship at notices.html.

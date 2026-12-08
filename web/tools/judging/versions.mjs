@@ -1,3 +1,4 @@
+import { v2Runtime } from "../../../tools/v2-preflight/runtime-pin.mjs";
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -26,8 +27,7 @@ const v1 = version(1, '../../public/abi/ImdChristmasTree.json', [0],
   '0xc3ded20c6ff146d6e7e106c7ef8baddd2d10ed058d75fb1cfa29280691ea514e',
   [1279, 3465, 9689]);
 const v2 = version(2, '../../../deployments/abi/v2/ImdChristmasTreeV2.json', [0, 2],
-  '0x19b4d84d31e31e186b12cb0679c77dfc41ebd42b80080e19b8b22e8536757fe6',
-  [1481, 3511, 10916]);
+  v2Runtime.normalizedKeccak256, v2Runtime.immutableOffsets);
 
 export function contractVersion(number) {
   if (number === 1) return v1;

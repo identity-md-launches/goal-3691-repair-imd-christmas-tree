@@ -1,4 +1,6 @@
-# IMD Christmas Tree frontend integration
+# Historical frontend integration
+
+This record describes the imported repair baseline. Current asset handling, offline export verification and hosting instructions are in [the website guide](../../web/README.md).
 
 The release is closed to ornament purchases, free wish submissions, owner term setup and launch. It uses the existing Sepolia V1 deployment at `0xfb0c33907d902e7cc49fad5ce36b2ebc95072d6f` (11155111) and preserves confirmed reads, wish exports, eligible claims and refunds, and V1's existing ownership and judge permissions.
 

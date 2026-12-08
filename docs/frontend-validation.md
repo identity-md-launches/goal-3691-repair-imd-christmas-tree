@@ -1,6 +1,6 @@
-# Frontend validation (worker report)
+# Historical frontend validation
 
-Revision 3. It answers the second review (three findings, below); the revision-2 results that follow were re-run where stated. Every check below ran on this worker against the final source and the rebuilt export in `dist/`, unless the text says otherwise.
+The measurements and browser results below describe the earlier revisions named in each section. The current repair uses external WebP textures, a fixed-height mobile panel and a numbered slot chooser. Current build and test commands are in [the website guide](../web/README.md). The delivery record is in [the repair verification report](../release/verification.md).
 
 ## Revision 3: review findings
 

@@ -259,11 +259,21 @@ try {
       };
     }
     let downloads = 0, content = null;
-    page.on("download", async (d) => { downloads++; content = JSON.parse(await readFile(await d.path(), "utf8")); });
+    page.on("download", () => { downloads++; });
+    const expectedDownload = variant === "no reorg" ? page.waitForEvent("download") : null;
     chain.calls.length = 0;
     await page.getByRole("button", { name: "Download wish export" }).click();
-    await page.waitForTimeout(3000);
-    const status = await page.locator("#export-h ~ p.note[role=status]").innerText();
+    const message = page.locator("#export-h ~ p.note[role=status]");
+    if (expectedDownload) {
+      const file = await expectedDownload;
+      const failure = await file.failure();
+      if (failure) throw new Error(`Mock export download failed: ${failure}`);
+      content = JSON.parse(await readFile(await file.path(), "utf8"));
+      await message.filter({ hasText: "Exported 1 wishes" }).waitFor();
+    } else {
+      await message.filter({ hasText: "The confirmed block changed." }).waitFor();
+    }
+    const status = await message.innerText();
     const hashed = chain.calls.filter((c) => ["wishCount", "wishesPage", "deadline", "judgingPolicySha256", "judgingPolicyURI"].includes(c.functionName));
     const allByHash = hashed.length >= 5 && hashed.every((c) => c.tag && c.tag.blockHash === AA && c.tag.requireCanonical === true);
     if (variant === "no reorg") {

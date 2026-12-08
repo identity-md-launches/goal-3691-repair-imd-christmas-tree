@@ -3,6 +3,7 @@
 // arranging gifts. Frogs are decoration only: their meshes never raycast, they are not in any slot or
 // ornament list, and they are not counted anywhere in the activity figures.
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { BENCH_ANGLES, BENCH_R, PATH_W, WALK_R, blobShadowMaterial } from "./courtyard";
 
 export type Activity = "walk" | "read" | "lantern" | "dance" | "gifts";
@@ -16,7 +17,7 @@ function newspaperTexture() {
   const cv = document.createElement("canvas"); cv.width = 256; cv.height = 160;
   const c = cv.getContext("2d")!;
   c.fillStyle = "#efe9d8"; c.fillRect(0, 0, 256, 160);
-  c.fillStyle = "#1a1a1a"; c.font = "700 34px Georgia, serif"; c.textAlign = "center"; c.fillText("THE IMD TIMES", 128, 38);
+  c.fillStyle = "#1a1a1a"; c.font = "700 27px Georgia, serif"; c.textAlign = "center"; c.fillText("THE IMD TIMES", 128, 38);
   c.fillRect(12, 48, 232, 3);
   c.font = "700 15px Georgia, serif"; c.fillText("Tree lights up the courtyard", 128, 70);
   c.fillStyle = "#555";
@@ -53,7 +54,7 @@ function makeFrog(seg = 14): Rig {
     lid.position.copy(eye.position); lid.rotation.x = 0.55; head.add(lid);
   }
   const lips = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.016, 6, 18, Math.PI), LIP);
-  lips.rotation.set(Math.PI, 0, 0); lips.position.set(0, -0.005, 0.11); lips.scale.set(1, 0.38, 1); head.add(lips);
+  lips.rotation.set(Math.PI, 0, 0); lips.position.set(0, -0.01, 0.158); lips.scale.set(1, 0.38, 1); head.add(lips);
   const limb = (side: number, arm: boolean) => {
     const pivot = new THREE.Group();
     if (arm) {
@@ -65,7 +66,7 @@ function makeFrog(seg = 14): Rig {
     } else {
       pivot.position.set(side * 0.09, 0.12, 0);
       const thigh = sphere(0.075, SKIN, seg); thigh.scale.set(0.9, 1.1, 1.2); thigh.position.set(side * 0.03, -0.03, -0.01); pivot.add(thigh);
-      const foot = sphere(0.06, SKIN_DARK, 10); foot.scale.set(1.2, 0.38, 1.6); foot.position.set(side * 0.02, -0.098, 0.05); pivot.add(foot);
+      const foot = sphere(0.06, SKIN_DARK, 10); foot.scale.set(1.2, 0.36, 1.6); foot.position.set(side * 0.02, -0.098, 0.05); pivot.add(foot);
       root.add(pivot);
     }
     return pivot;
@@ -103,17 +104,64 @@ function smallGift() {
   return g;
 }
 
-interface Frog { rig: Rig; lod: THREE.LOD; activity: Activity; phase: number; speed: number; update: (t: number) => void }
+interface Frog { rig: Rig; far: Rig; lod: THREE.LOD; activity: Activity; phase: number; speed: number; update: (t: number) => void }
 
-const tri = (x: number) => 1 - Math.abs(((x % 2) + 2) % 2 - 1); // 0..1..0 over a period of 2
+const tri = (x: number) => 1 - Math.abs(((x % 2) + 2) % 2 - 1);
 const smooth = (x: number) => x * x * (3 - 2 * x);
+const joints = ["body", "head", "armL", "armR", "legL", "legR"] as const;
+const down = new THREE.Vector3(0, -1, 0);
+const grip = new THREE.Vector3();
 
-function walkCycle(rig: Rig, t: number, amp = 1) {
-  const s = Math.sin(t * 9);
-  rig.legL.rotation.x = s * 0.55 * amp; rig.legR.rotation.x = -s * 0.55 * amp;
-  rig.legL.position.y = 0.12 + Math.max(0, s) * 0.03 * amp; rig.legR.position.y = 0.12 + Math.max(0, -s) * 0.03 * amp;
-  rig.body.position.y = Math.abs(Math.cos(t * 9)) * 0.022 * amp;
-  rig.body.rotation.z = s * 0.06 * amp;
+function reachFor(arm: THREE.Group, target: THREE.Vector3) {
+  grip.subVectors(target, arm.position);
+  arm.scale.y = grip.length() / 0.17;
+  arm.quaternion.setFromUnitVectors(down, grip.normalize());
+}
+
+const distantSkin = mat(0xffffff, 0.72, { vertexColors: true });
+
+// One coloured mesh per moving joint, retaining the eyes, mouth, belly and webbed feet.
+function distantFrog() {
+  const rig = makeFrog(6);
+  for (const key of joints) {
+    const joint = rig[key];
+    const pieces: THREE.BufferGeometry[] = [];
+    for (const child of [...joint.children]) {
+      if (!(child instanceof THREE.Mesh)) continue;
+      child.updateMatrix();
+      const geometry = child.geometry.toNonIndexed().applyMatrix4(child.matrix);
+      const colors = new THREE.Float32BufferAttribute(new Float32Array(geometry.attributes.position.count * 3), 3);
+      const color = (child.material as THREE.MeshStandardMaterial).color;
+      for (let i = 0; i < colors.count; i++) colors.setXYZ(i, color.r, color.g, color.b);
+      geometry.setAttribute("color", colors);
+      pieces.push(geometry);
+      joint.remove(child);
+      child.geometry.dispose();
+    }
+    const mesh = new THREE.Mesh(mergeGeometries(pieces), distantSkin);
+    joint.add(mesh);
+    pieces.forEach((g) => g.dispose());
+  }
+  return rig;
+}
+
+// During stance, the foot moves backwards by exactly the distance travelled by the hips.
+// Swing returns the foot along a lifted arc. Stationary characters have no gait clock.
+function walkCycle(rig: Rig, distance: number, sideways = false) {
+  const stride = 0.32;
+  for (const [leg, offset, side] of [[rig.legL, 0, -1], [rig.legR, 0.5, 1]] as const) {
+    const phase = ((distance / stride + offset) % 1 + 1) % 1;
+    const swing = Math.max(0, 2 * phase - 1);
+    const reach = phase < 0.5 ? stride * (0.25 - phase) : stride * (smooth(swing) * 0.5 - 0.25);
+    leg.position.set(side * 0.09 + (sideways ? reach : 0), 0.12 + Math.sin(swing * Math.PI) * 0.045, sideways ? 0 : reach);
+  }
+  rig.body.position.y = 0.012 * Math.sin(distance / stride * 2 * Math.PI) ** 2;
+}
+
+function plantFeet(rig: Rig) {
+  rig.legL.position.set(-0.09, 0.12, 0);
+  rig.legR.position.set(0.09, 0.12, 0);
+  rig.body.position.y = 0;
 }
 
 export class FrogTroupe {
@@ -122,8 +170,8 @@ export class FrogTroupe {
 
   constructor(giftSpots: THREE.Vector3[]) {
     // two walkers on the plaza ring, one in each direction
-    this.add("walk", 0, 1, (f, t) => this.walkRing(f, t, WALK_R, 1));
-    this.add("walk", 3.1, 0.8, (f, t) => this.walkRing(f, t, WALK_R + 0.9, -1));
+    this.add("walk", 0, 1, (f, t) => this.walkRing(f, t, WALK_R + 0.55, 1));
+    this.add("walk", 3.1, 0.8, (f, t) => this.walkRing(f, t, WALK_R + 1.35, -1));
     // readers on a front and a rear bench
     this.add("read", 0, 1, (f, t) => this.read(f, t, BENCH_ANGLES[0]));
     this.add("read", 1.7, 1, (f, t) => this.read(f, t, BENCH_ANGLES[5]));
@@ -140,22 +188,47 @@ export class FrogTroupe {
 
   private add(activity: Activity, phase: number, speed: number, fn: (f: Frog, t: number) => void) {
     const rig = makeFrog(14);
-    // far level: one low-poly body, enough at courtyard distance
-    const far = new THREE.Group();
-    const blob = sphere(0.19, SKIN, 6); blob.position.y = 0.26; blob.scale.set(1, 1.15, 0.9); far.add(blob);
-    const lod = new THREE.LOD(); lod.addLevel(rig.root, 0); lod.addLevel(far, 26);
-    const f: Frog = { rig, lod, activity, phase, speed, update: () => {} };
-    f.update = (t) => { fn(f, t * speed + phase); far.position.copy(rig.root.position); far.rotation.copy(rig.root.rotation); };
-    if (activity === "read") { rig.prop = newspaper(); rig.body.add(rig.prop); rig.prop.position.set(0, 0.25, 0.2); rig.prop.rotation.x = -0.35; }
-    if (activity === "lantern") { const [g, glass] = lantern(); rig.prop = g; rig.glow = glass; g.position.y = -0.18; rig.armR.add(g); }
+    const far = distantFrog();
+    const lod = new THREE.LOD();
+    lod.autoUpdate = false;
+    lod.addLevel(rig.root, 0);
+    lod.addLevel(far.root, 16, 0.1);
+    far.root.visible = false;
+    const f: Frog = { rig, far, lod, activity, phase, speed, update: (time) => fn(f, time) };
+    for (const pose of [rig, far]) {
+      if (activity === "read") {
+        pose.prop = newspaper();
+        pose.body.add(pose.prop);
+        pose.prop.position.set(0, 0.245, 0.263);
+      }
+      if (activity === "lantern") {
+        const [g, glass] = lantern();
+        pose.prop = g; pose.glow = glass;
+        g.position.set(0, -0.15, 0.015);
+        pose.armR.add(g);
+      }
+    }
     if (activity === "gifts") { rig.prop = smallGift(); this.group.add(rig.prop); }
     this.group.add(lod);
     this.frogs.push(f);
   }
 
   /** Advance every frog; with reduced motion each holds one still, grounded pose. */
-  update(t: number, camera: THREE.Camera) {
-    for (const f of this.frogs) { f.update(t); f.lod.update(camera); }
+  update(t: number, camera: THREE.Camera, still = false) {
+    for (const f of this.frogs) {
+      f.update(still ? (f.activity === "gifts" ? 2 : f.phase) : t * f.speed + f.phase);
+      if (still && f.activity !== "read") plantFeet(f.rig);
+      f.lod.updateWorldMatrix(true, false);
+      f.lod.update(camera);
+      if (f.far.root.visible) {
+        for (const key of joints) {
+          f.far[key].position.copy(f.rig[key].position);
+          f.far[key].quaternion.copy(f.rig[key].quaternion);
+          f.far[key].scale.copy(f.rig[key].scale);
+        }
+        if (f.far.prop && f.rig.prop) f.far.prop.quaternion.copy(f.rig.prop.quaternion);
+      }
+    }
   }
 
   /** Lowest point of each frog's feet in world space (should be on the ground or seat). For checks. */
@@ -163,59 +236,69 @@ export class FrogTroupe {
     return this.frogs.map((f) => {
       f.lod.updateMatrixWorld(true);
       const box = new THREE.Box3();
-      for (const leg of [f.rig.legL, f.rig.legR]) box.expandByObject(leg);
-      return { activity: f.activity, minY: box.min.y, rootY: f.rig.root.position.y };
+      for (const leg of [f.rig.legL, f.rig.legR]) box.expandByObject(leg, true);
+      return { activity: f.activity, minY: box.min.y, rootY: f.lod.position.y, x: f.lod.position.x, z: f.lod.position.z, lod: f.lod.getCurrentLevel() };
     });
   }
 
   private walkRing(f: Frog, t: number, radius: number, dir: number) {
     const a = (t * 0.12 * dir) % (Math.PI * 2);
-    const r = f.rig.root;
-    r.position.set(Math.sin(a) * radius, 0.012, Math.cos(a) * radius);
+    const r = f.lod;
+    r.position.set(Math.sin(a) * radius, 0.014, Math.cos(a) * radius);
     r.rotation.y = a + (dir > 0 ? Math.PI / 2 : -Math.PI / 2);
-    walkCycle(f.rig, t);
-    f.rig.armL.rotation.x = Math.sin(t * 9) * 0.5; f.rig.armR.rotation.x = -Math.sin(t * 9) * 0.5;
+    walkCycle(f.rig, t * 0.12 * radius);
+    const swing = Math.cos(t * 0.12 * radius / 0.32 * 2 * Math.PI) * 0.5;
+    f.rig.armL.rotation.x = swing; f.rig.armR.rotation.x = -swing;
     f.rig.head.rotation.y = Math.sin(t * 0.7) * 0.25;
   }
 
   private read(f: Frog, t: number, benchAngle: number) {
-    const r = f.rig.root;
+    const r = f.lod;
     // seated on the slats (seat top at 0.475): the thighs rest on the seat, the feet hang in front
-    r.position.set(Math.sin(benchAngle) * (BENCH_R - 0.05), 0.475 - 0.06, Math.cos(benchAngle) * (BENCH_R - 0.05));
+    r.position.set(Math.sin(benchAngle) * (BENCH_R - 0.22), 0.419, Math.cos(benchAngle) * (BENCH_R - 0.22));
     r.rotation.y = benchAngle + Math.PI;
-    f.rig.legL.rotation.x = f.rig.legR.rotation.x = -1.2;
-    f.rig.legL.position.set(-0.09, 0.08, 0.05); f.rig.legR.position.set(0.09, 0.08, 0.05);
-    f.rig.armL.rotation.set(-1.15, 0, -0.35); f.rig.armR.rotation.set(-1.15, 0, 0.35);
+    f.rig.legL.rotation.x = f.rig.legR.rotation.x = -0.55;
+    f.rig.legL.position.set(-0.09, 0.09, 0.095); f.rig.legR.position.set(0.09, 0.09, 0.095);
     const turn = tri(t * 0.25) > 0.92 ? Math.sin((tri(t * 0.25) - 0.92) * 40) * 0.25 : 0;
     f.rig.prop!.rotation.set(-0.35, turn, 0);
+    for (const [arm, side] of [[f.rig.armL, -1], [f.rig.armR, 1]] as const) {
+      const edge = new THREE.Vector3(side * 0.15, -0.055, 0.018);
+      edge.applyQuaternion(f.rig.prop!.quaternion).add(f.rig.prop!.position);
+      reachFor(arm, edge);
+    }
     f.rig.head.rotation.x = 0.25 + Math.sin(t * 1.3) * 0.04; // reading line by line
     f.rig.head.rotation.y = Math.sin(t * 2.6) * 0.12;
   }
 
   private lanternWalk(f: Frog, t: number, pathAngle: number) {
-    const from = 9.6, to = 19, period = 2 * (to - from) / 0.8;
-    const u = tri((t / period) * 2);
-    const d = from + (to - from) * smooth(u);
-    const goingOut = Math.sin((t / period) * Math.PI * 2) > 0;
-    const off = PATH_W * 0.22;
-    const r = f.rig.root;
-    r.position.set(Math.sin(pathAngle) * d + Math.cos(pathAngle) * off, 0.014, Math.cos(pathAngle) * d - Math.sin(pathAngle) * off);
-    r.rotation.y = pathAngle + (goingOut ? 0 : Math.PI);
-    walkCycle(f.rig, t, 0.9);
-    f.rig.armR.rotation.set(-0.5, 0, 0.15); // holds the lantern out in front
-    f.rig.prop!.rotation.x = 0.5 + Math.sin(t * 9) * 0.12; // the lantern stays upright and swings a little
-    f.rig.armL.rotation.x = Math.sin(t * 9) * 0.45;
+    const from = 9.6, straight = 9.4, radius = PATH_W * 0.16, turn = Math.PI * radius;
+    const distance = t * 0.72;
+    const lap = distance % (2 * (straight + turn));
+    const inbound = lap >= straight + turn;
+    const leg = inbound ? lap - straight - turn : lap;
+    const angle = (inbound ? Math.PI : 0) + Math.max(0, leg - straight) / radius;
+    const along = leg <= straight ? (inbound ? straight - leg : leg)
+      : (inbound ? 0 : straight) + radius * Math.sin(angle);
+    const across = -radius * Math.cos(angle);
+    f.lod.position.set(Math.sin(pathAngle) * (from + along) + Math.cos(pathAngle) * across, 0.014,
+      Math.cos(pathAngle) * (from + along) - Math.sin(pathAngle) * across);
+    f.lod.rotation.y = pathAngle + angle;
+    walkCycle(f.rig, distance);
+    f.rig.armR.rotation.set(-1.0, 0, 0.48); // holds the lantern out in front
+    f.rig.prop!.quaternion.copy(f.rig.armR.quaternion).invert();
+    f.rig.prop!.rotateX(Math.sin(t * 6) * 0.08); // the lantern stays upright and swings a little
+    f.rig.armL.rotation.x = Math.cos(distance / 0.32 * 2 * Math.PI) * 0.45;
     if (f.rig.glow) (f.rig.glow.material as THREE.MeshBasicMaterial).color.setScalar(1).multiply(new THREE.Color(0xffc56b)).multiplyScalar(2.2 + Math.sin(t * 13) * 0.25);
   }
 
   private dance(f: Frog, t: number, at: THREE.Vector3) {
-    const r = f.rig.root;
-    const hop = Math.max(0, Math.sin(t * 6));
-    r.position.set(at.x, 0.012 + hop * 0.09, at.z);
-    r.rotation.y = Math.atan2(at.x, at.z) + Math.PI + Math.sin(t * 1.5) * 1.2;
+    const r = f.lod;
+    r.position.set(at.x, 0.012, at.z);
+    r.rotation.y = Math.atan2(at.x, at.z) + Math.PI;
+    f.rig.body.rotation.y = Math.sin(t * 3) * 0.52;
     f.rig.body.rotation.z = Math.sin(t * 3) * 0.18;
     f.rig.armL.rotation.set(0, 0, -2.4 + Math.sin(t * 6) * 0.4); f.rig.armR.rotation.set(0, 0, 2.4 - Math.sin(t * 6 + 1) * 0.4);
-    f.rig.legL.rotation.x = -hop * 0.35; f.rig.legR.rotation.x = -hop * 0.25;
+    f.rig.body.position.y = -0.023 * (1 - Math.cos(t * 6));
     f.rig.head.rotation.z = Math.sin(t * 3 + 0.5) * 0.15;
   }
 
@@ -225,41 +308,41 @@ export class FrogTroupe {
    */
   private arrange(f: Frog, t: number, spot: THREE.Vector3) {
     const out = new THREE.Vector3(spot.x, 0, spot.z).normalize(), side = new THREE.Vector3(out.z, 0, -out.x);
-    const A = spot.clone().addScaledVector(side, -0.55).addScaledVector(out, 0.45);
-    const B = spot.clone().addScaledVector(side, 0.75).addScaledVector(out, 0.55);
+    const A = spot.clone().addScaledVector(side, -0.55).addScaledVector(out, 0.7);
+    const B = spot.clone().addScaledVector(side, 0.75).addScaledVector(out, 0.7);
     const period = 8, k = (((t % period) + period) % period) / period;
     const forward = Math.floor(t / period) % 2 === 0;
     const [P, Q] = forward ? [A, B] : [B, A];
-    const d = Q.clone().sub(P).normalize(), reachD = 0.28;
+    const d = Q.clone().sub(P).normalize(), reachD = 0.23;
     // 0-.15 bend at P, .15-.5 carry to Q, .5-.65 bend at Q, .65-1 walk round the gift to face back
-    let pos: THREE.Vector3, face = d.clone(), bend = 0, carrying = false, walking = false;
+    let pos: THREE.Vector3, face = d.clone(), bend = 0, carrying = false, travel = 0, sideStep = false;
     if (k < 0.15) { pos = P.clone().addScaledVector(d, -reachD); bend = Math.sin((k / 0.15) * Math.PI); carrying = k > 0.075; }
-    else if (k < 0.5) { pos = P.clone().lerp(Q, smooth((k - 0.15) / 0.35)).addScaledVector(d, -reachD); carrying = true; walking = true; }
+    else if (k < 0.5) { pos = P.clone().lerp(Q, smooth((k - 0.15) / 0.35)).addScaledVector(d, -reachD); carrying = true; travel = P.distanceTo(Q) * smooth((k - 0.15) / 0.35); }
     else if (k < 0.65) { pos = Q.clone().addScaledVector(d, -reachD); bend = Math.sin(((k - 0.5) / 0.15) * Math.PI); carrying = k < 0.575; }
     else {
       const th = smooth((k - 0.65) / 0.35) * Math.PI;
       const v = d.clone().multiplyScalar(-1).applyAxisAngle(new THREE.Vector3(0, 1, 0), th);
-      pos = Q.clone().addScaledVector(v, reachD); face = v.clone().multiplyScalar(-1); walking = true;
+      pos = Q.clone().addScaledVector(v, reachD); face = v.clone().multiplyScalar(-1); travel = -th * reachD; sideStep = true;
     }
-    const r = f.rig.root;
+    const r = f.lod;
     r.position.set(pos.x, 0.012, pos.z);
     r.rotation.y = Math.atan2(face.x, face.z);
-    if (walking) walkCycle(f.rig, t, 0.7);
-    else { f.rig.legL.rotation.x = f.rig.legR.rotation.x = 0; f.rig.legL.position.y = f.rig.legR.position.y = 0.12; f.rig.body.position.y = 0; f.rig.body.rotation.z = 0; }
-    f.rig.body.rotation.x = bend * 0.6;
-    const reach = carrying ? -1.1 : -0.2 - bend * 0.9;
-    f.rig.armL.rotation.set(reach, 0, -0.3); f.rig.armR.rotation.set(reach, 0, 0.3);
+    if (travel === 0) plantFeet(f.rig);
+    else walkCycle(f.rig, travel, sideStep);
+    f.rig.body.rotation.x = bend * 0.44;
+    f.rig.body.position.y -= bend * 0.035;
     const gift = f.rig.prop!;
-    if (carrying && bend < 0.6) {
-      // held between both hands, in front of the belly
-      f.rig.body.updateMatrixWorld(true);
-      const hold = new THREE.Vector3(0, 0.12, 0.24).applyMatrix4(f.rig.body.matrixWorld);
-      gift.position.set(hold.x, hold.y - 0.08, hold.z);
-      gift.rotation.y = r.rotation.y;
-    } else {
-      // resting on the ground: at P until picked up, at Q once set down
-      const at = k < 0.15 ? P : Q;
-      gift.position.set(at.x, 0.012, at.z);
+    const at = carrying ? pos.clone().addScaledVector(face, reachD) : (k < 0.15 ? P : Q);
+    gift.position.set(at.x, 0.015 + (carrying ? 0.13 * (1 - bend) : 0), at.z);
+    gift.rotation.y = Math.atan2(d.x, d.z);
+    const extension = carrying ? 1 : bend;
+    const target = new THREE.Vector3();
+    f.rig.body.updateMatrix();
+    const inverseBody = f.rig.body.matrix.clone().invert();
+    for (const [arm, side] of [[f.rig.armL, -1], [f.rig.armR, 1]] as const) {
+      target.set(side * 0.10, gift.position.y - r.position.y + 0.09, reachD).applyMatrix4(inverseBody);
+      target.lerp(new THREE.Vector3(side * 0.18, 0.12, 0.055), 1 - extension);
+      reachFor(arm, target);
     }
   }
 }

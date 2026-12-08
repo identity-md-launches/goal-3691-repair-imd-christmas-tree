@@ -156,6 +156,17 @@ export async function interact(page, context, mobile, initial, { patience = 1 } 
     const hasViews = await views.count() === 1 && await viewButton("Front").count() === 1;
     const waitCamera = (predicate, arg) => page.waitForFunction(predicate, arg, { timeout: 4000 * patience }).catch(() => {});
     if (hasViews) {
+      // The preceding drag can end on the side preset. Start the preset sequence from a known
+      // view so an inert button cannot pass and a correct button always has room to move.
+      await press(viewButton("Front"), page);
+      await waitCamera((distance) => {
+        const { camera, controls } = window.__tree;
+        return Math.abs(Math.sin(controls.getAzimuthalAngle() / 2)) < 0.03
+          && Math.abs(camera.position.distanceTo(controls.target) - distance) < distance * 0.03;
+      }, initial.distance);
+      const front = await camera(page);
+      record("front view before preset sequence", !!front && angleDelta(front.azimuth, 0) < 0.08
+        && Math.abs(front.distance - initial.distance) < initial.distance * 0.05, { front });
       const expected = { Side: Math.PI / 2, Rear: Math.PI };
       for (const name of ["Side", "Rear", "Close"]) {
         const button = viewButton(name);
@@ -166,14 +177,18 @@ export async function interact(page, context, mobile, initial, { patience = 1 } 
         const before = await camera(page);
         await press(button, page);
         if (name === "Close") {
-          await waitCamera((d) => { const { camera, controls } = window.__tree; return camera.position.distanceTo(controls.target) < d * 0.8; }, initial.distance);
+          await waitCamera((d) => { const { camera, controls } = window.__tree; return camera.position.distanceTo(controls.target) < d * 0.5; }, initial.distance);
         } else {
-          await waitCamera((az) => { const a = window.__tree.controls.getAzimuthalAngle(); return Math.abs(Math.atan2(Math.sin(a - az), Math.cos(a - az))) < 0.2; }, expected[name]);
+          await waitCamera(([az, distance]) => {
+            const { camera, controls } = window.__tree;
+            const delta = controls.getAzimuthalAngle() - az;
+            return Math.abs(Math.atan2(Math.sin(delta), Math.cos(delta))) < 0.07
+              && Math.abs(camera.position.distanceTo(controls.target) - distance) < distance * 0.04;
+          }, [expected[name], initial.distance]);
         }
-        await page.waitForTimeout(250);
         const after = await camera(page);
         const moved = !!after && (angleDelta(after.azimuth, before.azimuth) > 0.3 || Math.abs(after.distance - before.distance) > before.distance * 0.15);
-        const passed = name === "Close" ? moved && after.distance < initial.distance * 0.8
+        const passed = name === "Close" ? moved && after.distance < initial.distance * 0.5
           : moved && angleDelta(after.azimuth, expected[name]) < 0.35;
         record(`${name.toLowerCase()} view`, passed, { before, after, pressed: await button.getAttribute("aria-pressed") });
       }
@@ -220,7 +235,18 @@ export async function interact(page, context, mobile, initial, { patience = 1 } 
         await page.mouse.click(candidate.x, candidate.y);
       }
       if (await input.count() !== 1) break;
+      const choices = page.getByRole("region", { name: "Nearby slots" });
+      let chosen = null;
+      if (await choices.isVisible()) {
+        if (await input.inputValue() !== previousSlot) throw new Error("Ambiguous tap changed the slot without confirmation");
+        const first = choices.getByRole("button", { name: /^#/ }).first();
+        chosen = /^#(\d+)/.exec(await first.innerText())?.[1];
+        await first.click();
+        await page.waitForFunction((id) => document.querySelector('input[inputmode="numeric"]')?.value === id,
+          chosen, { timeout: 5000 });
+      }
       const value = await input.inputValue();
+      if (chosen != null && value !== chosen) throw new Error("Ambiguous pick resolved to the wrong slot");
       if (value !== previousSlot && /^\d{1,4}$/.test(value)) {
         picked = Number(value);
         break;

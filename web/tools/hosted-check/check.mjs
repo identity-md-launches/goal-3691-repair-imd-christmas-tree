@@ -204,6 +204,7 @@ async function main() {
   }
   if (config.screenshots) await mkdir(config.screenshots, { recursive: true });
   const browser = await chromium.launch({
+    proxy: process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY, bypass: "127.0.0.1,localhost" } : undefined,
     args: config.swiftshader ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] : [],
   });
   const result = {

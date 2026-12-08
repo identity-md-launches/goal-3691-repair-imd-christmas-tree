@@ -47,6 +47,9 @@ export function App({ rt }: { rt: Runtime }) {
   const [readError, setReadError] = useState<string | null>(null);
   const [sceneMsg, setSceneMsg] = useState("Loading the tree…");
   const [tab, setTab] = useState<Tab>("hang");
+  const [choices, setChoices] = useState<number[]>([]);
+  const choiceHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { if (choices.length) choiceHeading.current?.focus(); }, [choices]);
   const [selected, setSelected] = useState<number | null>(null);
   const [tx, setTx] = useState<TxPhase | null>(null);
   const [switching, setSwitching] = useState(false);
@@ -70,6 +73,7 @@ export function App({ rt }: { rt: Runtime }) {
     let active = true;
     const diagnostics = s.diagnostics();
     Object.defineProperty(window, "__tree", { value: diagnostics, configurable: true });
+    s.onChoices = setChoices;
     s.onPick = (slot) => setSelected(slot);
     s.onRendered = (n) => setRendered(n);
     const vis = () => s.setRunning(document.visibilityState !== "hidden");
@@ -202,12 +206,12 @@ export function App({ rt }: { rt: Runtime }) {
   const isJudge = !!address && !!tree && tree.judge !== ZERO && address.toLowerCase() === tree.judge.toLowerCase();
   const sel = selected != null ? bySlot.get(selected) : undefined;
 
-  const go = (slot: number) => { setSelected(slot); scene.current?.focusSlot(slot); };
+  const go = (slot: number) => { setChoices([]); setSelected(slot); scene.current?.focusSlot(slot); };
   useEffect(() => { scene.current?.focusSlot(selected, false); }, [selected]);
 
   const tabs: [Tab, string][] = FIXTURE ? [["hang", "Hang"], ["find", "Find"], ["wish", "Wish"], ["account", "Account"], ["rules", "Rules"]]
     : [["hang", "Hang"], ["find", "Find"], ["wish", "Wish"], ["account", "Account"], ["rules", "Rules"], ...((isOwner || isPending || isJudge) ? [["setup", isJudge ? "Judge" : "Owner"]] as [Tab, string][] : []), ["export", "Export"]];
-  const pickView = (v: ViewName, animate = true) => { setView(v); setSelected(null); scene.current?.setView(v, animate); };
+  const pickView = (v: ViewName, animate = true) => { setView(v); setChoices([]); setSelected(null); scene.current?.setView(v, animate); };
 
   return (
     <div className="app">
@@ -235,9 +239,14 @@ export function App({ rt }: { rt: Runtime }) {
         <p className="hint rendered">On the tree now: <span className="num" data-testid="rendered">{rendered == null ? "loading" : `${rendered.toLocaleString("en-US")} ornaments rendered`}</span>{FIXTURE ? " (synthetic)" : ""}</p>
         {readError && <p className="note err" role="alert">Chain read failed: {readError} <button className="link" onClick={refresh}>Retry</button></p>}
         <nav className="tabs" aria-label="Sections">
-          {tabs.map(([id, label]) => <button key={id} className={tab === id ? "tab on" : "tab"} aria-current={tab === id ? "page" : undefined} onClick={() => setTab(id)}>{label}</button>)}
+          {tabs.map(([id, label]) => <button key={id} className={tab === id ? "tab on" : "tab"} aria-current={tab === id ? "page" : undefined} onClick={() => { setChoices([]); setTab(id); }}>{label}</button>)}
         </nav>
 
+        {choices.length > 1 && <section className="slot-choices" aria-label="Nearby slots" onKeyDown={(e) => { if (e.key === "Escape") setChoices([]); }}>
+          <h2 tabIndex={-1} ref={choiceHeading}>Choose a nearby slot</h2>
+          <div>{choices.map((slot) => <button key={slot} className="btn" onClick={() => go(slot)}>#{slot}{bySlot.has(slot) ? " · hung" : " · free"}</button>)}</div>
+          <button className="link" onClick={() => setChoices([])}>Dismiss</button>
+        </section>}
         {sel && <SelectedCard o={sel} rt={rt} onClose={() => setSelected(null)} />}
         {tx && <TxStatus tx={tx} rt={rt} onClose={() => setTx(null)} busy={busy} />}
 
@@ -404,7 +413,7 @@ function HangForm(p: {
       </button>
       {checkErr ? <p id="buy-note" className="note err" role="alert">{checkErr}</p>
         : <p id="buy-note" className="note" role="status">{checking ? "Checking slot availability…" : releaseClosed ? RELEASE_CLOSED : raceMsg || reason || "Gas is extra. Your address, ornament and wish are public and permanent."}</p>}
-      <button className="btn btn-ghost" aria-pressed={picking} onClick={() => setPicking(!picking)} disabled={!p.slots}>{picking ? "Done picking" : "Pick a free slot on the tree"}</button>
+      <button className="btn btn-ghost" aria-pressed={picking} onClick={() => setPicking(!picking)} disabled={!p.slots || p.bySlot.size === p.slots.file.count}>{picking ? "Done picking" : "Pick a free slot on the tree"}</button>
       {slot != null && <p className="hint" role="status">Slot {slot} is {taken ? "occupied" : p.tree ? "available in this view" : "selected"}.</p>}
       <label>Referrer <span className="hint">optional; must already own an ornament</span>
         <input value={ref} onChange={(e) => setRef(e.target.value.trim())} placeholder="0x…" spellCheck={false} aria-invalid={refBad} />
@@ -498,7 +507,7 @@ function RulesPanel({ rt, tree, slots, slotVerified }: { rt: Runtime; tree: Tree
     <section aria-labelledby="rules-h">
       <h2 id="rules-h">Rules and configuration</h2>
       <p>V1 state at block {tree.blockNumber.toString()} ({formatUtc(tree.blockTime)}). {tree.launched ? "Entry and judging terms were frozen by launch." : "The owner may configure the entry and judging terms before launch."} Ownership can transfer; the fee beneficiary is immutable.</p>
-      <p>{RELEASE_CLOSED} Owner approval of the published terms is pending for this release.</p>
+      <p>{RELEASE_CLOSED} Opening entries would require owner approval of the deadline, judge, ten shares, settlement window, refund rule, policy and slot commitments, a verified onchain launch, and a separately reviewed entry-enabled website.</p>
 
       <h3>Terms</h3>
       <dl className="facts">

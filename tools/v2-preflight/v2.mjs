@@ -3,13 +3,7 @@ import { equal } from "../sepolia-snapshot/reconcile.mjs";
 import { quantity, requireThat } from "../sepolia-snapshot/rpc.mjs";
 import { OWNER } from "./guard.mjs";
 
-// Exact solc deployed bytecode, with its one immutable zero-filled.
-// Reproduction settings and source pin are recorded in MIGRATION.md.
-const RUNTIME = {
-  bytes: 13408,
-  normalizedKeccak256: "0x19b4d84d31e31e186b12cb0679c77dfc41ebd42b80080e19b8b22e8536757fe6",
-  immutableOffsets: [1481, 3511, 10916],
-};
+import { v2Runtime as RUNTIME } from "./runtime-pin.mjs";
 
 export function checkRuntime(code) {
   requireThat(typeof code === "string" && /^0x[0-9a-f]+$/.test(code)

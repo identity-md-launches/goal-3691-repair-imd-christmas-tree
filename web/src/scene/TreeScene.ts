@@ -11,7 +11,8 @@ import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
-import { pickSlot, type SlotFile } from "./slots";
+import { type SlotFile } from "./slots";
+import { screenSlots } from "./selection";
 import { buildCourtyard } from "./courtyard";
 import { FrogTroupe } from "./frogs";
 
@@ -37,22 +38,22 @@ function starShape(outer: number, inner: number, points = 5) {
 /** Geometry per kind 1-7 at two detail levels: [near, far]. */
 function kindGeometries(kind: number): [THREE.BufferGeometry, THREE.BufferGeometry] {
   switch (kind) {
-    case 1: return [new THREE.SphereGeometry(S, 20, 14), new THREE.SphereGeometry(S, 8, 6)];
+    case 1: return [new THREE.SphereGeometry(S, 20, 14), new THREE.IcosahedronGeometry(S, 0)];
     case 2: {
       const g = (d: number) => new THREE.ExtrudeGeometry(starShape(S * 1.25, S * 0.45, 6), { depth: S * 0.25, bevelEnabled: d > 0, bevelSize: S * 0.08, bevelThickness: S * 0.08, bevelSegments: d }).center();
       return [g(2), g(0)];
     }
     case 3: {
       const pts = [[0, -1], [0.95, -0.95], [0.85, -0.6], [0.6, 0.1], [0.5, 0.6], [0.3, 0.95], [0, 1]].map(([x, y]) => new THREE.Vector2(x * S * 1.1, y * S * 1.1));
-      return [new THREE.LatheGeometry(pts, 20), new THREE.LatheGeometry(pts, 7)];
+      return [new THREE.LatheGeometry(pts, 20), new THREE.LatheGeometry([pts[0], pts[1], pts[4], pts[6]], 6)];
     }
     case 4: return [new THREE.BoxGeometry(S * 1.6, S * 1.6, S * 1.6, 1, 1, 1), new THREE.BoxGeometry(S * 1.6, S * 1.6, S * 1.6)];
     case 5: {
       const near = new THREE.SphereGeometry(S * 1.1, 18, 12); near.scale(1.15, 0.9, 1);
-      const far = new THREE.SphereGeometry(S * 1.1, 8, 6); far.scale(1.15, 0.9, 1);
+      const far = new THREE.IcosahedronGeometry(S * 1.1, 0); far.scale(1.15, 0.9, 1);
       return [near, far];
     }
-    case 6: return [new THREE.TorusGeometry(S, S * 0.22, 8, 20), new THREE.TorusGeometry(S, S * 0.22, 4, 8)];
+    case 6: return [new THREE.TorusGeometry(S, S * 0.22, 8, 20), new THREE.TorusGeometry(S, S * 0.22, 3, 6)];
     default: {
       const g = (d: number) => new THREE.ExtrudeGeometry(starShape(S * 1.4, S * 0.6), { depth: S * 0.35, bevelEnabled: d > 0, bevelSize: S * 0.08, bevelThickness: S * 0.08, bevelSegments: d }).center();
       return [g(2), g(0)];
@@ -86,6 +87,7 @@ export class TreeScene {
   private kindMeshes = new Map<number, [THREE.InstancedMesh, THREE.InstancedMesh]>();
   private slotsByKind = new Map<number, number[]>();
   private soldSlots: number[] = [];
+  private freeSlots: number[] = [];
   /** Unobstructed part of the canvas in CSS px (between the header and the panel). */
   private visible: { x0: number; y0: number; x1: number; y1: number } | null = null;
   private focused = false;
@@ -100,7 +102,8 @@ export class TreeScene {
   private preview: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial> | null = null;
   private highlight: THREE.Mesh;
   private snow: THREE.Points;
-  private raycaster = new THREE.Raycaster();
+  private trunk: THREE.Mesh | null = null;
+  private motion = matchMedia("(prefers-reduced-motion: reduce)");
   private slots: SlotFile | null = null;
   private reducedMotion: boolean;
   private frame = 0;
@@ -109,12 +112,13 @@ export class TreeScene {
   private needsRender = true;
   private invalidate = () => { this.needsRender = true; };
   private environmentTarget: THREE.WebGLRenderTarget;
-  private down = { x: 0, y: 0 };
+  private down: { x: number; y: number; id: number } | null = null;
+  onChoices: (slots: number[]) => void = () => {};
   onPick: (slot: number, sold: boolean) => void = () => {};
   pickEmpty = false;
 
   constructor(private canvas: HTMLCanvasElement) {
-    this.reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    this.reducedMotion = this.motion.matches;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, matchMedia("(max-width: 760px)").matches ? 1.5 : 1.75));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -142,6 +146,8 @@ export class TreeScene {
     this.camera.position.set(0, TARGET_Y + 2, 30);
     canvas.addEventListener("pointerdown", this.pointerDown);
     canvas.addEventListener("pointerup", this.pointerUp);
+    canvas.addEventListener("pointermove", this.pointerMove);
+    canvas.addEventListener("pointercancel", this.cancelTap);
 
     // midnight lighting: emerald sky, cool moonlight from behind, warm gold key, lantern pools
     this.scene.add(new THREE.HemisphereLight(0x6caa8d, 0x181b17, 0.75));
@@ -172,7 +178,7 @@ export class TreeScene {
     this.composer.addPass(new OutputPass());
     this.resize();
     addEventListener("resize", this.resize);
-    if (this.reducedMotion) this.frogs.update(2.5, this.camera); // one still pose
+    this.motion.addEventListener("change", this.motionChanged);
     this.setView("front", false);
     this.loop();
   }
@@ -186,6 +192,14 @@ export class TreeScene {
       this.disposeMeshes(far.scene);
       return;
     }
+    // Retain full needle-card coverage at overview distances. The far level still uses simplified cones.
+    const needles = near.scene.getObjectByName("Needles") as THREE.Mesh;
+    const sparse = far.scene.getObjectByName("Needles") as THREE.Mesh;
+    sparse.geometry.dispose();
+    sparse.geometry = needles.geometry;
+    sparse.position.copy(needles.position);
+    sparse.scale.copy(needles.scale);
+    this.trunk = near.scene.getObjectByName("Trunk") as THREE.Mesh;
     for (const [gltf, dist] of [[near, 0], [far, 27]] as const) {
       gltf.scene.traverse((o) => {
         const m = o as THREE.Mesh;
@@ -193,12 +207,18 @@ export class TreeScene {
         const mat = m.material as THREE.MeshStandardMaterial;
         if (m.name.includes("Needles")) {
           // dense dark-green needles: alpha cut-out from the WebP alpha channel, double sided
-          mat.side = THREE.DoubleSide; mat.alphaTest = 0.22; mat.color.setRGB(0.43, 0.74, 0.35);
+          mat.side = THREE.DoubleSide; mat.alphaTest = 0.14; mat.color.setRGB(0.43, 0.74, 0.35);
         }
         if (m.name.includes("Trunk")) mat.color.setRGB(0.85, 0.72, 0.6); // keep the bark brown under the green light
         mat.envMapIntensity = 0.45;
-        m.raycast = () => {}; // picking uses the slot file, never the render meshes
+        if (m !== this.trunk) m.raycast = () => {};
       });
+      // Tuck a second whorl inside the branches. Both whorls share geometry and the needle atlas.
+      const whorl = new THREE.Group();
+      whorl.scale.set(0.82, 0.96, 0.82);
+      whorl.rotation.y = Math.PI * 0.37;
+      whorl.add((gltf.scene.getObjectByName("Needles") as THREE.Mesh).clone());
+      gltf.scene.add(whorl);
       this.treeLod.addLevel(gltf.scene, dist);
     }
     this.invalidate();
@@ -206,6 +226,7 @@ export class TreeScene {
 
   setSlots(slots: SlotFile) {
     this.slots = slots;
+    this.freeSlots = Array.from(slots.slots.keys());
     const geo = new THREE.SphereGeometry(S * 0.55, 6, 4);
     const mat = new THREE.MeshBasicMaterial({ color: 0xffd36b, transparent: true, opacity: 0.75 });
     this.markers = new THREE.InstancedMesh(geo, mat, slots.count);
@@ -253,6 +274,7 @@ export class TreeScene {
     // markers: hide sold slots
     if (this.markers) {
       const sold = new Set(list.map((o) => o.slot));
+      this.freeSlots = this.slots.slots.map((_, i) => i).filter((i) => !sold.has(i));
       const mm = new THREE.Matrix4();
       for (let i = 0; i < this.slots.count; i++) {
         const r = this.slots.slots[i];
@@ -374,6 +396,11 @@ export class TreeScene {
   /** Front, side and rear frame the whole tree; close looks into the branches at mid height. */
   setView(name: ViewName, animate = true) {
     this.invalidate();
+    // Drain any damped gesture before placing the camera at a named view.
+    const damping = this.controls.enableDamping;
+    this.controls.enableDamping = false;
+    this.controls.update();
+    this.controls.enableDamping = damping;
     this.view = name;
     this.focused = false; this.highlight.visible = this.highlight.visible && name === "close";
     const az = name === "side" ? Math.PI / 2 : name === "rear" ? Math.PI : name === "close" ? 0.5 : 0;
@@ -393,22 +420,13 @@ export class TreeScene {
   get currentView() { return this.view; }
   resetView() { this.focusSlot(null); this.setView("front"); }
 
-  /** Map a screen point to a slot: Raycaster builds the ray, pickSlot resolves it (same at every LOD). */
-  pickAt(clientX: number, clientY: number) {
-    const rect = this.canvas.getBoundingClientRect();
-    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
-    this.raycaster.setFromCamera(ndc, this.camera);
-    const hit = this.pickRay(this.raycaster.ray);
-    if (hit) this.onPick(hit.slot, hit.sold);
-  }
-
-  /** `level` is accepted for checks and ignored: picking never depends on the drawn LOD. */
-  pickRay(ray: THREE.Ray, _level?: number): { slot: number; sold: boolean } | null {
-    if (!this.slots) return null;
-    const sold = new Set(this.soldSlots);
-    const candidates: number[] = this.pickEmpty ? Array.from({ length: this.slots.count }, (_, i) => i) : this.soldSlots;
-    const slot = pickSlot([ray.origin.x, ray.origin.y, ray.origin.z], [ray.direction.x, ray.direction.y, ray.direction.z], this.slots.slots, candidates);
-    return slot == null ? null : { slot, sold: sold.has(slot) };
+  pickAt(clientX: number, clientY: number, touch = false) {
+    if (!this.slots || !this.trunk) return;
+    const hits = screenSlots(this.camera, this.canvas.getBoundingClientRect(), this.slots.slots,
+      this.pickEmpty ? this.freeSlots : this.soldSlots, this.trunk, clientX, clientY, touch ? 22 : 8,
+      (x, y) => document.elementFromPoint(x, y) === this.canvas);
+    this.onChoices(hits.length > 1 ? hits : []);
+    if (hits.length === 1) this.onPick(hits[0], this.soldSlots.includes(hits[0]));
   }
 
   stats(): SceneStats {
@@ -490,13 +508,12 @@ export class TreeScene {
       for (let i = 0; i < p.count; i++) { let y = p.getY(i) - dt * 0.6; if (y < 0) y += 18; p.setY(i, y); }
       p.needsUpdate = true;
       if (this.preview) this.preview.rotation.y += dt * 1.2;
-      this.frogs.update(this.clock, this.camera);
       if (this.fairy && this.frame % 3 === 0) {
         const c = new THREE.Color();
         for (let i = 0; i < this.fairyBase.length; i++) { const k = 0.75 + 0.25 * Math.sin(this.clock * 2.2 + i * 1.7); this.fairy.setColorAt(i, c.copy(this.fairyBase[i]).multiplyScalar(k)); }
         this.fairy.instanceColor!.needsUpdate = true;
       }
-    } else this.frogs.update(2.5, this.camera);
+    }
     if (this.fly) {
       this.fly.t = Math.min(1, this.fly.t + elapsed / 0.7);
       const k = this.fly.t * this.fly.t * (3 - 2 * this.fly.t);
@@ -505,6 +522,8 @@ export class TreeScene {
       if (this.fly.t >= 1) this.fly = null;
     }
     this.controls.update();
+    this.camera.updateMatrixWorld();
+    this.frogs.update(this.clock, this.camera, this.reducedMotion);
     this.treeLod.update(this.camera);
     const lvl = this.ornamentLod.getCurrentLevel();
     this.ornamentLod.update(this.camera);
@@ -546,7 +565,7 @@ export class TreeScene {
               const mesh = node as THREE.Mesh;
               if (!mesh.isMesh) return;
               const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-              visit({ isMesh: true, material: materials.map((material) => {
+              visit({ isMesh: true, name: node.name, triangles: mesh.geometry.index ? mesh.geometry.index.count / 3 : mesh.geometry.attributes.position.count / 3, material: materials.map((material) => {
                 const image = (material as THREE.MeshStandardMaterial).map?.image as { width: number; height: number } | undefined;
                 return image ? { map: { image: { width: image.width, height: image.height } } } : {};
               }) });
@@ -569,14 +588,27 @@ export class TreeScene {
     });
   }
 
+  private motionChanged = () => {
+    this.reducedMotion = this.motion.matches;
+    this.controls.enableDamping = !this.reducedMotion;
+    this.controls.autoRotate = !this.reducedMotion && !this.focused;
+    if (this.reducedMotion && this.fly) this.flyTo(this.fly.to, this.fly.tTo, false);
+    this.invalidate();
+  };
+
+  private cancelTap = () => { this.down = null; };
   private pointerDown = (e: PointerEvent) => {
-    this.down = { x: e.clientX, y: e.clientY };
+    this.down = e.isPrimary && e.button === 0 ? { x: e.clientX, y: e.clientY, id: e.pointerId } : null;
     this.controls.autoRotate = false;
     this.fly = null;
   };
-
+  private pointerMove = (e: PointerEvent) => {
+    if (this.down && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) >= 6) this.cancelTap();
+  };
   private pointerUp = (e: PointerEvent) => {
-    if (Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 6) this.pickAt(e.clientX, e.clientY);
+    this.pointerMove(e);
+    if (this.down?.id === e.pointerId) this.pickAt(e.clientX, e.clientY, e.pointerType !== "mouse");
+    this.cancelTap();
   };
 
   private disposeMeshes(root: THREE.Object3D) {
@@ -609,6 +641,9 @@ export class TreeScene {
     removeEventListener("resize", this.resize);
     this.canvas.removeEventListener("pointerdown", this.pointerDown);
     this.canvas.removeEventListener("pointerup", this.pointerUp);
+    this.canvas.removeEventListener("pointermove", this.pointerMove);
+    this.canvas.removeEventListener("pointercancel", this.cancelTap);
+    this.motion.removeEventListener("change", this.motionChanged);
     this.controls.removeEventListener("change", this.invalidate);
     this.controls.dispose();
     this.disposeMeshes(this.scene);

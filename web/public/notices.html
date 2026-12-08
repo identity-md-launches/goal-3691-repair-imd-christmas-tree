@@ -27,16 +27,18 @@
   <h2>3D assets</h2>
   <div class="wrap"><table>
     <tr><th>Asset</th><th>Creator</th><th>License</th><th>Source</th><th>Modifications</th></tr>
-    <tr><td>Balsam Fir (tree model, bark, needle and normal textures), shipped as models/balsam-fir-lod0.gltf, balsam-fir-lod1.gltf, their .bin files and fir-bark.webp, fir-bark-normal.webp, fir-needles.webp</td><td>vinish.dev</td><td><a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> (<a href="./licenses/CC-BY-4.0.txt">full license</a>)</td><td><a href="https://vinish.dev/free-3d-models/conifers#balsam-fir">vinish.dev free 3D models: conifers</a> (file balsam-fir.glb, SHA-256 a0609f002e1603427765f3948b9fc891d5df4b16503a56df71ca4171d1b558b8)</td><td>Geometry meshopt-compressed; needles and cones simplified to 35% for the distant LOD (trunk and branches unchanged); textures re-encoded from JPEG/PNG to WebP (needle alpha kept); needles darkened and bark tinted at run time; ornament slots, lights and a star added.</td></tr>
+    <tr><td>Balsam Fir (tree model, bark, needle and normal textures), shipped as models/balsam-fir-lod0.gltf, balsam-fir-lod1.gltf, their .bin files and fir-bark.webp, fir-bark-normal.webp, fir-needles.webp</td><td>vinish.dev</td><td><a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> (<a href="./licenses/CC-BY-4.0.txt">full license</a>)</td><td><a href="https://vinish.dev/free-3d-models/conifers#balsam-fir">vinish.dev free 3D models: conifers</a> (file balsam-fir.glb, SHA-256 a0609f002e1603427765f3948b9fc891d5df4b16503a56df71ca4171d1b558b8)</td><td>Geometry meshopt-compressed; far export simplifies needles and cones; the renderer keeps full needle cards at both distances and adds a rotated inner layer; textures re-encoded from JPEG/PNG to WebP (needle alpha kept); needles darkened and bark tinted at run time; ornament slots, lights and a star added.</td></tr>
     <tr><td>Courtyard (paths, plaza, planting, lanterns, benches, gifts, scenery), frogs and their props, IMD star, ornaments</td><td>IMD Christmas Tree contributors</td><td>Original work, built from three.js primitives and canvas textures painted at run time</td><td>This repository: web/src/scene/</td><td>Not applicable</td></tr>
   </table></div>
 
   <h2>Software and icon notices</h2>
   <ul>
+    <li><a href="./licenses/build-licenses.txt">Dependency notices generated from this build</a>.</li>
     <li><a href="./licenses/bundled-software.txt">Bundled package copyrights and licenses</a>, including Three.js, React, TanStack Query, wagmi, viem, Preact, Coinbase Wallet SDK and their bundled dependencies.</li>
     <li><a href="./licenses/Apache-2.0.txt">Apache License 2.0</a> for Coinbase Wallet SDK. Coinbase Wallet is a mark of its respective owner.</li>
     <li><a href="./licenses/meshoptimizer-0.22.txt">meshoptimizer 0.22 MIT license</a> for the decoder shipped with Three.js 0.181.2.</li>
-    <li>Coinbase Wallet mark sourced from <a href="https://github.com/rainbow-me/rainbowkit">RainbowKit</a>. <a href="./licenses/RainbowKit-MIT.txt">RainbowKit MIT license</a>.</li>
+    <li>The built-in wallet glyphs and tree favicon are project drawings. An installed wallet supplies its own name and icon when it announces itself via EIP-6963. Wallet names identify their respective products.</li>
+    <li>The social preview (og.png) is a render of this courtyard and the credited Balsam Fir, captured with the zero-ornament fixture. The original source for the frogs, props and ornament shapes is in web/src/scene. Kind 5 retains its historical contract display name, Pepe.</li>
     <li>Interface guidance from Jakub Krehel’s <a href="https://github.com/jakubkrehel/skills">Better Interface</a>. <a href="./licenses/Better-Interface-MIT.txt">MIT license</a>.</li>
   </ul>
 </main>
