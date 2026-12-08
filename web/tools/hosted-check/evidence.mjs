@@ -9,13 +9,21 @@ function assetKind(response) {
   const type = response.headers()["content-type"] ?? "";
   if (response.request().resourceType() === "document") return "document";
   if (/\.(glb|gltf)$/i.test(url.pathname) || /^model\/gltf/i.test(type)) return "model";
+  if (/\.bin$/i.test(url.pathname)) return "model-buffer";
   if (/\.(ktx2?|basis|dds|png|webp|jpe?g|avif|gif|svg)$/i.test(url.pathname) || /^image\//.test(type)) return "image-or-texture";
   if (/\.(m?js|wasm|css|woff2?)$/i.test(url.pathname) || /javascript|text\/css|application\/wasm/.test(type)) return "runtime";
   if (/(imd-deployment|slots[^/]*)\.json$/i.test(url.pathname)) return "data";
   return null;
 }
 
-function modelImages(bytes) {
+function modelBuffers(bytes, baseUrl) {
+  if (bytes.length >= 4 && bytes.toString("ascii", 0, 4) === "glTF") return [];
+  const model = JSON.parse(bytes.toString("utf8"));
+  return (model.buffers ?? []).filter(({ uri }) => uri && !uri.startsWith("data:"))
+    .map(({ uri, byteLength }) => ({ source: "external", uri, url: new URL(uri, baseUrl).href, byteLength }));
+}
+
+function modelImages(bytes, baseUrl) {
   const glb = bytes.length >= 20 && bytes.toString("ascii", 0, 4) === "glTF";
   const jsonEnd = glb ? 20 + bytes.readUInt32LE(12) : bytes.length;
   const model = JSON.parse(bytes.toString("utf8", glb ? 20 : 0, jsonEnd));
@@ -37,7 +45,8 @@ function modelImages(bytes) {
       if (image.length !== view.byteLength) throw new Error("Truncated GLB image buffer view");
       return { name, mimeType, source: "embedded-buffer-view", bytes: image.length, sha256: hash(image) };
     }
-    return { name, mimeType, source: "external", uri: uri ?? model.buffers?.[view?.buffer]?.uri ?? null };
+    const external = uri ?? model.buffers?.[view?.buffer]?.uri ?? null;
+    return { name, mimeType, source: "external", uri: external, url: external && baseUrl ? new URL(external, baseUrl).href : null };
   });
 }
 
@@ -76,7 +85,10 @@ export async function observePage(page, report) {
     const task = response.body().then((bytes) => {
       asset.bytes = bytes.length;
       asset.sha256 = hash(bytes);
-      if (kind === "model" && /\.(glb|gltf)$/i.test(pathname)) asset.images = modelImages(bytes);
+      if (kind === "model" && /\.(glb|gltf)$/i.test(pathname)) {
+        asset.images = modelImages(bytes, response.url());
+        asset.buffers = modelBuffers(bytes, response.url());
+      }
     }).catch((error) => { asset.error = error.message; });
     pending.add(task);
     void task.finally(() => pending.delete(task));
@@ -90,6 +102,16 @@ export async function observePage(page, report) {
       ]);
     } finally {
       clearTimeout(timer);
+      // Link external glTF images and buffers to the served response that satisfied them.
+      for (const model of report.assets.filter((asset) => asset.kind === "model")) {
+        for (const item of [...(model.images ?? []), ...(model.buffers ?? [])]) {
+          if (item.source !== "external" || !item.url) continue;
+          const served = report.assets.find((asset) => asset.url === item.url && asset.sha256);
+          item.servedSha256 = served?.sha256 ?? null;
+          item.servedStatus = served?.status ?? null;
+          item.servedBytes = served?.bytes ?? null;
+        }
+      }
     }
   };
 }

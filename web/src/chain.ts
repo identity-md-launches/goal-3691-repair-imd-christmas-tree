@@ -6,6 +6,7 @@ import {
 } from "viem";
 import { CONFIRMATIONS, PAGE_SIZE, type Runtime } from "./config";
 import { formatEth, ZERO } from "./lib";
+import { canDispatch, RELEASE_CLOSED } from "./release";
 
 export function makePublicClient(rt: Runtime): PublicClient {
   return createPublicClient({
@@ -26,6 +27,8 @@ export interface TreeState {
   judgingPolicySha256: Hash; judgingPolicyURI: string;
   slotDataVersion: number; slotDataSha256: Hash;
   outcome: number; refundsAvailable: boolean; treasury: bigint; totalClaimable: bigint;
+  /** The contract's ETH balance at the same block as treasury and totalClaimable. */
+  balance: bigint;
   prices: readonly bigint[]; ornamentCount: bigint; wishCount: bigint; shares: number[];
   ornaments: Ornament[];
 }
@@ -65,6 +68,7 @@ export async function readTree(client: PublicClient, rt: Runtime): Promise<TreeS
     r<bigint>("treasury"), r<bigint>("totalClaimable"), r<readonly bigint[]>("prices"),
     r<bigint>("ornamentCount"), r<bigint>("wishCount"),
   ]);
+  const balance = await client.getBalance({ address: rt.address, blockNumber: blk.number });
   const shares = await Promise.all(Array.from({ length: 10 }, (_, i) => r<number>("winnerSharesBps", [BigInt(i)]).then(Number)));
   const raw = await pageAll<Ornament>(r, "ornamentsPage", ornamentCount);
   const ornaments = raw.map((o) => ({ owner: o.owner, kind: Number(o.kind), color: Number(o.color), slot: Number(o.slot), wish: o.wish }));
@@ -73,7 +77,7 @@ export async function readTree(client: PublicClient, rt: Runtime): Promise<TreeS
     owner, pendingOwner, feeBeneficiary, judge, launched, deadline, settlementWindow, settlementEnd,
     failureRule: Number(failureRule), failureRuleConfigured, judgingPolicySha256, judgingPolicyURI,
     slotDataVersion: Number(slotData[0]), slotDataSha256: slotData[1], outcome: Number(outcome),
-    refundsAvailable, treasury, totalClaimable, prices, ornamentCount, wishCount, shares, ornaments,
+    refundsAvailable, treasury, totalClaimable, balance, prices, ornamentCount, wishCount, shares, ornaments,
   };
 }
 
@@ -163,19 +167,22 @@ export interface TxRequest { label: string; functionName: string; args?: readonl
  */
 export async function sendTx(
   client: PublicClient, wallet: WalletClient, rt: Runtime, req: TxRequest, onPhase: (p: TxPhase) => void,
+  canSign: () => boolean = () => true,
 ): Promise<TransactionReceipt | null> {
+  if (!canDispatch(req.functionName)) throw new Error(RELEASE_CLOSED);
   const account = wallet.account!;
   onPhase({ phase: "simulating", label: req.label });
   const { request } = await client.simulateContract({
     address: rt.address, abi: rt.abi, functionName: req.functionName, args: req.args ?? [], value: req.value, account, chain: rt.chain,
   } as never);
+  if (!canSign()) throw new Error("The wallet or network changed. Review the transaction again.");
   onPhase({ phase: "signing", label: req.label });
   const hash = await wallet.writeContract(request as never);
   onPhase({ phase: "pending", label: req.label, hash });
   return watchTx(client, rt, { hash, label: req.label, functionName: req.functionName }, onPhase);
 }
 
-export interface WatchedTx { hash: Hash; label: string; functionName: string }
+export interface WatchedTx { hash: Hash; label: string; functionName: string; reason?: string }
 
 /** What a mined cancellation or different replacement means for this action, in plain words. */
 export function cancelledMessage(functionName: string, reason: string) {
@@ -198,15 +205,17 @@ export function cancelledMessage(functionName: string, reason: string) {
 export async function watchTx(
   client: PublicClient, rt: Runtime, tx: WatchedTx, onPhase: (p: TxPhase) => void,
 ): Promise<TransactionReceipt> {
-  let replacedBy: { hash: Hash; reason: string } | null = null;
+  let replacedBy = tx.reason ? { hash: tx.hash, reason: tx.reason } : undefined;
   const receipt = await client.waitForTransactionReceipt({
     hash: tx.hash, confirmations: 1, timeout: 15 * 60_000,
     onReplaced: (rep) => {
-      replacedBy = { hash: rep.transaction.hash, reason: rep.reason };
-      onPhase({ phase: "replaced", label: tx.label, hash: rep.transaction.hash, reason: rep.reason });
+      // Speeding up a known cancellation or a different call cannot revive the original action.
+      const reason = replacedBy && replacedBy.reason !== "repriced" ? replacedBy.reason : rep.reason;
+      replacedBy = { hash: rep.transaction.hash, reason };
+      onPhase({ phase: "replaced", label: tx.label, ...replacedBy });
     },
   });
-  const rep = replacedBy as { hash: Hash; reason: string } | null;
+  const rep = replacedBy;
   const finalHash = receipt.transactionHash ?? rep?.hash ?? tx.hash;
   if (rep && rep.reason !== "repriced") {
     onPhase({ phase: "cancelled", label: tx.label, hash: finalHash, block: receipt.blockNumber, message: cancelledMessage(tx.functionName, rep.reason) });
@@ -233,11 +242,11 @@ export function summarizeReceipt(rt: Runtime, receipt: Pick<TransactionReceipt, 
         out.push(`Slot ${a.slot} now holds your ${KIND_NAMES[Number(a.kind)] ?? "ornament"}.${a.referrer && a.referrer !== ZERO ? ` Referrer ${String(a.referrer).slice(0, 10)}… was credited.` : " No referrer was credited."}`);
         break;
       case "WishSubmitted": out.push(`Your wish was entered for judging as wish #${a.wishId}.`); break;
-      case "Claimed": out.push(`${formatEth(a.amount as bigint)} was sent to your wallet.`); break;
-      case "RefundCredited": out.push(`${formatEth(a.amount as bigint)} was credited back. Claim it to withdraw.`); break;
+      case "Claimed": out.push(`${formatEth(a.amount as bigint, 18)} was sent to your wallet.`); break;
+      case "RefundCredited": out.push(`${formatEth(a.amount as bigint, 18)} was credited back. Claim it to withdraw.`); break;
       case "RefundingStarted": out.push("Refunds are now open."); break;
       case "ShortfallDeclared": out.push("The judge declared a shortfall."); break;
-      case "Settled": out.push(`The gift pool of ${formatEth(a.amount as bigint)} was credited to ten winners.`); break;
+      case "Settled": out.push(`The gift pool of ${formatEth(a.amount as bigint, 18)} was credited to ten winners.`); break;
       case "Launched": out.push("The tree launched. Sales and wishes are open."); break;
       case "DeadlineSet": out.push("Deadline saved."); break;
       case "JudgeSet": out.push("Judge saved."); break;

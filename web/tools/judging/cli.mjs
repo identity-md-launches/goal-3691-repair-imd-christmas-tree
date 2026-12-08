@@ -6,8 +6,8 @@ import { createPublicClient, http } from 'viem';
 import { exportSnapshot, judgingView, validateResult } from './core.mjs';
 
 const usage = `Usage:
-  node web/tools/judging/cli.mjs export --rpc URL --chain 11155111 --contract ADDRESS --out snapshot.json [--view view.json] [--block NUMBER] [--page-size 100] [--confirmations 2]
-  node web/tools/judging/cli.mjs validate --rpc URL --chain 11155111 --contract ADDRESS --snapshot snapshot.json --result result.json --report report.json
+  node web/tools/judging/cli.mjs export --rpc URL --chain 11155111 --contract ADDRESS --out snapshot.json [--version 1|2] [--view view.json] [--block NUMBER] [--page-size 100] [--confirmations 2]
+  node web/tools/judging/cli.mjs validate --rpc URL --chain 11155111 --contract ADDRESS --snapshot snapshot.json --result result.json --report report.json [--version 1|2]
 
 Reads only. The validator emits an unsigned report; it never chooses winners or submits settle().`;
 
@@ -21,8 +21,8 @@ function args(argv) {
     options[key] = argv.shift();
   }
   const allowed = command === 'export'
-    ? new Set(['--rpc', '--chain', '--contract', '--out', '--view', '--block', '--page-size', '--confirmations'])
-    : new Set(['--rpc', '--chain', '--contract', '--snapshot', '--result', '--report']);
+    ? new Set(['--rpc', '--chain', '--contract', '--version', '--out', '--view', '--block', '--page-size', '--confirmations'])
+    : new Set(['--rpc', '--chain', '--contract', '--version', '--snapshot', '--result', '--report']);
   for (const key of Object.keys(options)) if (!allowed.has(key)) throw new Error(`Unknown option ${key}`);
   for (const key of (command === 'export' ? ['--rpc', '--chain', '--contract', '--out'] : ['--rpc', '--chain', '--contract', '--snapshot', '--result', '--report'])) {
     if (!options[key]) throw new Error(`Missing ${key}\n${usage}`);
@@ -41,10 +41,11 @@ export async function runCli(argv, injectedClient) {
   const { command, options: o } = args([...argv]);
   const chainId = integer(o['--chain'], 'chain');
   const contract = o['--contract'];
+  const version = integer(o['--version'] ?? '1', 'contract version');
   const client = injectedClient ?? createPublicClient({ transport: http(o['--rpc'], { retryCount: 1, timeout: 30_000 }) });
   if (command === 'export') {
     const snapshot = await exportSnapshot(client, {
-      chainId, contract,
+      chainId, contract, version,
       blockNumber: o['--block'] === undefined ? undefined : o['--block'],
       pageSize: integer(o['--page-size'] ?? '100', 'page size'),
       confirmations: integer(o['--confirmations'] ?? '2', 'confirmations'),
@@ -57,7 +58,7 @@ export async function runCli(argv, injectedClient) {
   }
   const snapshot = JSON.parse(readFileSync(o['--snapshot'], 'utf8'));
   const proposal = JSON.parse(readFileSync(o['--result'], 'utf8'));
-  const report = await validateResult(client, { chainId, contract }, snapshot, proposal);
+  const report = await validateResult(client, { chainId, contract, version }, snapshot, proposal);
   write(o['--report'], report);
   return { exitCode: report.settlementReady ? 0 : 2, summary: { report: o['--report'], settlementReady: report.settlementReady, problems: report.problems } };
 }

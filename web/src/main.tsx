@@ -4,7 +4,7 @@ import { WagmiProvider } from "wagmi";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { loadRuntime } from "./config";
 import { makeWagmiConfig } from "./wallet/wagmi";
-import { App } from "./App";
+import { App, fixtureCount } from "./App";
 import "./styles.css";
 
 const root = createRoot(document.getElementById("root")!);
@@ -12,7 +12,7 @@ const queryClient = new QueryClient();
 
 loadRuntime()
   .then((rt) => {
-    const config = makeWagmiConfig(rt);
+    const config = makeWagmiConfig(rt, fixtureCount == null);
     root.render(
       <StrictMode>
         <WagmiProvider config={config}>

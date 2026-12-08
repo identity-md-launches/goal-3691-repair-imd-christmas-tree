@@ -1,18 +1,11 @@
-import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { decodeFunctionResult, encodeFunctionData, getAddress, isAddress } from 'viem';
+import { contractVersion, readRuntime, sha256, snapshotVersion } from './versions.mjs';
 
-export const ABI_PATH = fileURLToPath(new URL('../../public/abi/ImdChristmasTree.json', import.meta.url));
-const ABI_BYTES = readFileSync(ABI_PATH);
-export const ABI = JSON.parse(ABI_BYTES.toString('utf8'));
-export const ABI_SHA256 = sha256(ABI_BYTES);
-export const FORMAT = 'imd-judging-snapshot-v1';
-export const RESULT_FORMAT = 'imd-judging-result-v1';
+export const { abiPath: ABI_PATH, abi: ABI, abiSha256: ABI_SHA256, snapshotFormat: FORMAT, resultFormat: RESULT_FORMAT } = contractVersion(1);
+export const { abiPath: V2_ABI_PATH, abi: V2_ABI, abiSha256: V2_ABI_SHA256, snapshotFormat: V2_FORMAT, resultFormat: V2_RESULT_FORMAT } = contractVersion(2);
 export const ZERO_HASH = `0x${'0'.repeat(64)}`;
 export const ZERO_ADDRESS = `0x${'0'.repeat(40)}`;
 
-function sha256(bytes) { return `0x${createHash('sha256').update(bytes).digest('hex')}`; }
 function canonical(value) {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
   if (value && typeof value === 'object') return `{${Object.keys(value).sort().map(k => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`;
@@ -75,28 +68,31 @@ function wishText(wishBytes) {
   return new TextDecoder('utf-8', { fatal: false }).decode(Buffer.from(wishBytes.slice(2), 'hex'));
 }
 
-function reader(client, contract, blockHash) {
+function reader(client, contract, blockHash, abi) {
   return async (functionName, args = []) => {
-    const data = encodeFunctionData({ abi: ABI, functionName, args });
+    const data = encodeFunctionData({ abi, functionName, args });
     const raw = await client.request({ method: 'eth_call', params: [{ to: contract, data }, { blockHash, requireCanonical: true }] });
     if (typeof raw !== 'string' || raw === '0x') throw new Error(`${functionName}: empty pinned call`);
-    return functionName === 'wishesPage' ? decodeWishPage(raw) : decodeFunctionResult({ abi: ABI, functionName, data: raw });
+    return functionName === 'wishesPage' ? decodeWishPage(raw) : decodeFunctionResult({ abi, functionName, data: raw });
   };
 }
 
-async function readState(read) {
+async function readState(read, version, beneficiary) {
   const names = [
     'SLOT_COUNT', 'wishCount', 'ornamentCount', 'deadline', 'settlementWindow', 'settlementEnd', 'launched',
     'outcome', 'refundsAvailable', 'failureRule', 'failureRuleConfigured', 'judgingPolicySha256',
     'judgingPolicyURI', 'slotData', 'judge', 'owner', 'pendingOwner', 'feeBeneficiary', 'treasury',
   ];
+  if (version.number === 2) names.push('termsFrozen', 'shortfallDeclared');
   const values = await Promise.all(names.map(name => read(name)));
   const state = Object.fromEntries(names.map((name, i) => [name, values[i]]));
+  if (low(state.feeBeneficiary) !== beneficiary) throw new Error('UNSUPPORTED_CONTRACT: fee beneficiary differs from runtime');
+  if (!version.rules.includes(Number(state.failureRule))) throw new Error(`UNSUPPORTED_RULE: V${version.number} rule ${state.failureRule}`);
   state.shares = await Promise.all(Array.from({ length: 10 }, (_, i) => read('winnerSharesBps', [BigInt(i)])));
   return state;
 }
 
-function stateFields(state) {
+function stateFields(state, version) {
   return {
     counts: { wishCount: dec(state.wishCount), eligibleCount: dec(state.wishCount), ornamentCount: dec(state.ornamentCount), slotCount: Number(state.SLOT_COUNT) },
     cutoff: { deadlineUtc: dec(state.deadline), settlementWindowSeconds: dec(state.settlementWindow), settlementEndUtc: dec(state.settlementEnd) },
@@ -107,24 +103,27 @@ function stateFields(state) {
       failureRule: Number(state.failureRule), failureRuleConfigured: state.failureRuleConfigured,
       launched: state.launched, outcome: Number(state.outcome),
       owner: low(state.owner), pendingOwner: low(state.pendingOwner), feeBeneficiary: low(state.feeBeneficiary),
+      ...(version.number === 2 ? { termsFrozen: state.termsFrozen, shortfallDeclared: state.shortfallDeclared } : {}),
     },
     finance: { treasuryWei: dec(state.treasury), refundsAvailable: state.refundsAvailable },
   };
 }
 
-export async function exportSnapshot(client, { chainId, contract, blockNumber, confirmations = 2, pageSize = 100 }) {
-  if (!positiveInt(chainId) || !isAddress(contract, { strict: false })) throw new Error('Invalid chain or contract');
+export async function exportSnapshot(client, { chainId, contract, version: number = 1, blockNumber, confirmations = 2, pageSize = 100 }) {
+  const version = contractVersion(number);
+  if (!positiveInt(chainId) || chainId === 0 || !isAddress(contract, { strict: false }) || low(contract) === ZERO_ADDRESS) throw new Error('Invalid chain or contract');
   if (!positiveInt(confirmations) || !positiveInt(pageSize) || pageSize < 1 || pageSize > 1000) throw new Error('Invalid confirmations or page size');
   const actualChain = await client.getChainId();
   if (actualChain !== chainId) throw new Error(`CHAIN_MISMATCH: expected ${chainId}, RPC returned ${actualChain}`);
   const head = await client.getBlockNumber();
   const chosen = blockNumber === undefined ? (head > BigInt(confirmations) ? head - BigInt(confirmations) : head) : BigInt(blockNumber);
-  if (chosen > head) throw new Error('Requested block is above the RPC head');
+  if (chosen < 0n || chosen > head) throw new Error('Requested block is outside the RPC chain height');
   const block = await client.getBlock({ blockNumber: chosen, includeTransactions: false });
   if (!block.hash || block.number !== chosen) throw new Error('Block has no matching hash or number');
   const pinned = { number: dec(chosen), hash: low(block.hash), timestampUtc: dec(block.timestamp), confirmations };
-  const read = reader(client, contract, block.hash);
-  const state = await readState(read);
+  const runtime = await readRuntime(client, version, contract, block.hash);
+  const read = reader(client, contract, block.hash, version.abi);
+  const state = await readState(read, version, runtime.beneficiary);
   const total = state.wishCount;
   if (total > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Wish count exceeds safe indexing');
   const entries = [], pages = [];
@@ -145,10 +144,13 @@ export async function exportSnapshot(client, { chainId, contract, blockNumber, c
   const atEnd = await assertCanonical(client, pinned);
   if (dec(atEnd.timestamp) !== pinned.timestampUtc) throw new Error('BLOCK_REORG: timestamp changed');
   const snapshot = {
-    format: FORMAT,
-    source: { chainId, contract: low(contract), abiSha256: ABI_SHA256 },
+    format: version.snapshotFormat,
+    source: {
+      chainId, contract: low(contract), abiSha256: version.abiSha256,
+      ...(version.number === 2 ? { contractVersion: version.number, runtimeCodeKeccak256: runtime.runtimeCodeKeccak256 } : {}),
+    },
     block: pinned,
-    ...stateFields(state),
+    ...stateFields(state, version),
     pagination: { pageSize, pages },
     entries,
   };
@@ -157,8 +159,10 @@ export async function exportSnapshot(client, { chainId, contract, blockNumber, c
 }
 
 export function judgingView(snapshot) {
+  const version = snapshotVersion(snapshot?.format);
+  if (!version) throw new Error('SNAPSHOT_FORMAT: unknown snapshot format');
   return {
-    format: 'imd-judging-view-v1', snapshotDigest: snapshot.digest,
+    format: version.viewFormat, snapshotDigest: snapshot.digest,
     entries: snapshot.entries.map(e => ({ wishId: e.id, author: e.author, wishBytes: e.wishBytes, wishText: wishText(e.wishBytes) })),
   };
 }
@@ -166,8 +170,15 @@ export function judgingView(snapshot) {
 export function inspectSnapshot(snapshot) {
   const issues = [];
   const add = (code, detail) => issues.push(problem(code, detail));
-  if (!snapshot || snapshot.format !== FORMAT) return [problem('SNAPSHOT_FORMAT', 'Unknown snapshot format')];
-  if (!snapshot.source || !positiveInt(snapshot.source.chainId) || !address(snapshot.source.contract) || snapshot.source.abiSha256 !== ABI_SHA256) add('SNAPSHOT_SOURCE', 'Chain, contract or imported ABI is invalid');
+  const version = snapshotVersion(snapshot?.format);
+  if (!version) return [problem('SNAPSHOT_FORMAT', 'Unknown snapshot format')];
+  const source = snapshot.source;
+  if (!source || !positiveInt(source.chainId) || source.chainId === 0 || !address(source.contract) || source.contract === ZERO_ADDRESS
+    || source.abiSha256 !== version.abiSha256
+    || (version.number === 2 && (source.contractVersion !== version.number || !hash(source.runtimeCodeKeccak256)))
+    || (version.number === 1 && (source.contractVersion !== undefined || source.runtimeCodeKeccak256 !== undefined))) {
+    add('SNAPSHOT_SOURCE', 'Invalid chain, contract, version, ABI or runtime binding');
+  }
   if (!snapshot.block || !decimal(snapshot.block.number) || !hash(snapshot.block.hash) || !decimal(snapshot.block.timestampUtc) || !positiveInt(snapshot.block.confirmations)) add('SNAPSHOT_BLOCK', 'Missing block number/hash provenance');
   if (!snapshot.counts || !decimal(snapshot.counts.wishCount) || snapshot.counts.eligibleCount !== snapshot.counts.wishCount || !decimal(snapshot.counts.ornamentCount) || snapshot.counts.slotCount !== 10000) add('SNAPSHOT_COUNTS', 'Invalid recorded counts');
   if (!snapshot.cutoff || !decimal(snapshot.cutoff.deadlineUtc) || !decimal(snapshot.cutoff.settlementWindowSeconds) || !decimal(snapshot.cutoff.settlementEndUtc)) add('SNAPSHOT_CUTOFF', 'Invalid UTC cutoff or settlement window');
@@ -185,9 +196,14 @@ export function inspectSnapshot(snapshot) {
     || !Array.isArray(snapshot.commitments.winnerSharesBps)
     || snapshot.commitments.winnerSharesBps.length !== 10
     || !snapshot.commitments.winnerSharesBps.every(v => Number.isInteger(v) && v >= 0 && v <= 10000)
+    || (version.number === 2 && (typeof snapshot.commitments.termsFrozen !== 'boolean' || typeof snapshot.commitments.shortfallDeclared !== 'boolean'))
+    || (version.number === 1 && (snapshot.commitments.termsFrozen !== undefined || snapshot.commitments.shortfallDeclared !== undefined))
   ) add('SNAPSHOT_COMMITMENTS', 'Invalid policy, judge, shares or terms');
+  if (positiveInt(snapshot.commitments?.failureRule) && !version.rules.includes(snapshot.commitments.failureRule)) {
+    add('UNSUPPORTED_RULE', `V${version.number} does not support this failure rule`);
+  }
   if (!snapshot.finance || !decimal(snapshot.finance.treasuryWei) || typeof snapshot.finance.refundsAvailable !== 'boolean') add('SNAPSHOT_FINANCE', 'Invalid treasury or refund flag');
-  if (!Array.isArray(snapshot.entries) || !snapshot.pagination || !positiveInt(snapshot.pagination.pageSize) || snapshot.pagination.pageSize < 1 || !Array.isArray(snapshot.pagination.pages)) {
+  if (!Array.isArray(snapshot.entries) || !snapshot.pagination || !positiveInt(snapshot.pagination.pageSize) || snapshot.pagination.pageSize < 1 || snapshot.pagination.pageSize > 1000 || !Array.isArray(snapshot.pagination.pages)) {
     add('INCOMPLETE_PAGINATION', 'Missing entries or page manifest');
   } else if (snapshot.counts && decimal(snapshot.counts.wishCount)) {
     const count = BigInt(snapshot.counts.wishCount);
@@ -214,8 +230,8 @@ export function inspectSnapshot(snapshot) {
 
 function same(a, b) { return canonical(a) === canonical(b); }
 
-function inspectProposal(snapshot, proposal, add) {
-  if (!proposal || proposal.format !== RESULT_FORMAT) { add('RESULT_FORMAT', 'Unknown result format'); return; }
+function inspectProposal(snapshot, proposal, version, add) {
+  if (!proposal || proposal.format !== version.resultFormat) { add('RESULT_FORMAT', 'Result format must match the selected contract version'); return; }
   if (!same(proposal.source, snapshot.source)) add('RESULT_SOURCE', 'Result chain, contract or ABI differs from snapshot');
   if (!same(proposal.block, { number: snapshot.block.number, hash: snapshot.block.hash })) add('RESULT_BLOCK', 'Result block number/hash differs from snapshot');
   if (proposal.snapshotDigest !== snapshot.digest) add('RESULT_DIGEST', 'Result names another snapshot digest');
@@ -224,81 +240,132 @@ function inspectProposal(snapshot, proposal, add) {
   if (!same(proposal.winnerSharesBps, snapshot.commitments.winnerSharesBps)) add('RESULT_SHARES', 'Result shares differ');
   if (!Array.isArray(proposal.winners) || proposal.winners.length !== 10) { add('WINNER_COUNT', 'Exactly ten ordered winners are required'); return; }
   const seen = new Set();
-  const treasury = snapshot.finance && decimal(snapshot.finance.treasuryWei) ? BigInt(snapshot.finance.treasuryWei) : 0n;
-  const shares = snapshot.commitments?.winnerSharesBps;
-  const validShares = Array.isArray(shares) && shares.length === 10 && shares.every(v => Number.isInteger(v) && v >= 0 && v <= 10000);
-  const lastPositive = validShares ? shares.findLastIndex(v => v !== 0) : -1;
+  const treasury = BigInt(snapshot.finance.treasuryWei);
+  const shares = snapshot.commitments.winnerSharesBps;
+  const validShares = shares.reduce((sum, share) => sum + share, 0) === 10000;
+  const lastPositive = shares.findLastIndex(v => v !== 0);
   let remaining = treasury;
   for (let i = 0; i < 10; i++) {
     const w = proposal.winners[i];
+    if (!decimal(w?.prizeWei)) add('PRIZE_FORMAT', `Winner ${i} prize is not unsigned integer wei`);
+    if (validShares) {
+      const expected = i === lastPositive ? remaining : treasury * BigInt(shares[i]) / 10000n;
+      remaining -= expected;
+      if (decimal(w?.prizeWei) && BigInt(w.prizeWei) !== expected) add('PRIZE_AMOUNT', `Winner ${i} expected ${expected} wei`);
+    }
     if (!w || !decimal(w.wishId)) { add('WINNER_ID', `Winner ${i} has no integer wish ID`); continue; }
     if (seen.has(w.wishId)) add('DUPLICATE_WINNER', `Wish ID ${w.wishId} appears twice`);
     seen.add(w.wishId);
     const index = BigInt(w.wishId);
     if (index >= BigInt(snapshot.entries?.length ?? 0)) add('WINNER_RANGE', `Wish ID ${w.wishId} is out of range`);
     else if (w.author !== snapshot.entries[Number(index)].author) add('WINNER_AUTHOR', `Author differs for wish ID ${w.wishId}`);
-    if (!decimal(w.prizeWei)) add('PRIZE_FORMAT', `Winner ${i} prize is not unsigned integer wei`);
-    if (validShares && lastPositive >= 0) {
-      const expected = i === lastPositive ? remaining : treasury * BigInt(shares[i]) / 10000n;
-      remaining -= expected;
-      if (decimal(w.prizeWei) && BigInt(w.prizeWei) !== expected) add('PRIZE_AMOUNT', `Winner ${i} expected ${expected} wei`);
-    }
   }
 }
 
-function inspectTerms(snapshot, current, add) {
+function inspectTerms(snapshot, version, add) {
   const c = snapshot.commitments;
   const cutoff = snapshot.cutoff;
-  if (!c || !cutoff || !snapshot.finance) return;
-  if (!c.launched || !c.failureRuleConfigured || c.failureRule !== 0 || c.judgingPolicySha256 === ZERO_HASH || c.slotDataVersion < 1 || c.slotDataSha256 === ZERO_HASH || c.judge === ZERO_ADDRESS || c.judge === c.owner || c.judge === c.pendingOwner || c.judge === c.feeBeneficiary || !Array.isArray(c.winnerSharesBps) || c.winnerSharesBps.reduce((a, b) => a + b, 0) !== 10000 || BigInt(cutoff.deadlineUtc) === 0n || BigInt(cutoff.settlementWindowSeconds) === 0n || BigInt(cutoff.settlementEndUtc) !== BigInt(cutoff.deadlineUtc) + BigInt(cutoff.settlementWindowSeconds)) add('TERMS_UNSET', 'Frozen launch, policy, judge, shares, slot data, deadline or refund terms are missing');
+  if (version.number === 2 && !c.termsFrozen) add('TERMS_NOT_FROZEN', 'V2 terms were not frozen at the snapshot');
+  if (
+    !c.launched || !c.failureRuleConfigured || c.judgingPolicySha256 === ZERO_HASH
+    || c.slotDataVersion < 1 || c.slotDataSha256 === ZERO_HASH
+    || c.judge === ZERO_ADDRESS || [c.owner, c.pendingOwner, c.feeBeneficiary].includes(c.judge)
+    || c.winnerSharesBps.reduce((a, b) => a + b, 0) !== 10000
+    || BigInt(cutoff.deadlineUtc) === 0n || BigInt(cutoff.settlementWindowSeconds) === 0n
+    || BigInt(cutoff.settlementEndUtc) !== BigInt(cutoff.deadlineUtc) + BigInt(cutoff.settlementWindowSeconds)
+  ) add('TERMS_UNSET', 'Launch, policy, judge, shares, slot data, deadline or refund terms are missing or invalid');
   if (BigInt(snapshot.block.timestampUtc) < BigInt(cutoff.deadlineUtc)) add('SNAPSHOT_BEFORE_CUTOFF', 'Snapshot predates the entry deadline');
+  if (BigInt(snapshot.block.timestampUtc) >= BigInt(cutoff.settlementEndUtc)) add('SNAPSHOT_AFTER_WINDOW', 'Snapshot is at or after settlement timeout');
   if (BigInt(snapshot.counts.wishCount) < 10n) add('ENTRY_SHORTFALL', 'Fewer than ten wishes were recorded');
+  if (c.shortfallDeclared) add('SHORTFALL_DECLARED', 'A declaration at the snapshot closed settlement');
   if (c.outcome !== 0 || snapshot.finance.refundsAvailable) add('OUTCOME_CLOSED', 'Snapshot outcome/refund state disallows settlement');
-  if (current) {
-    if (current.counts.wishCount !== snapshot.counts.wishCount || current.finance.treasuryWei !== snapshot.finance.treasuryWei) add('STATE_CHANGED', 'Current wish count or treasury differs from snapshot');
-    if (!same(current.cutoff, cutoff) || !same(current.commitments, c)) add('STATE_CHANGED', 'Current terms or outcome differ from snapshot');
-    if (!current.commitments.launched || current.commitments.outcome !== 0 || current.finance.refundsAvailable || BigInt(current.blockTime) < BigInt(cutoff.deadlineUtc) || BigInt(current.blockTime) >= BigInt(cutoff.settlementEndUtc)) add('TIMING_OR_OUTCOME', 'Current chain time, refund state or outcome disallows settlement');
-  }
 }
 
-export async function validateResult(client, { chainId, contract }, snapshot, proposal) {
+function inspectCurrent(snapshot, current, add) {
+  if (!same(current.counts, snapshot.counts) || current.finance.treasuryWei !== snapshot.finance.treasuryWei) {
+    add('STATE_CHANGED', 'Current counts or treasury differ from snapshot');
+  }
+  if (!same(current.cutoff, snapshot.cutoff) || !same(current.commitments, snapshot.commitments)) {
+    add('STATE_CHANGED', 'Current terms or outcome differ from snapshot');
+  }
+  if (current.commitments.termsFrozen === false && snapshot.commitments.termsFrozen) {
+    add('TERMS_NOT_FROZEN', 'V2 terms are unfrozen at the current block');
+  }
+  if (current.commitments.shortfallDeclared && !snapshot.commitments.shortfallDeclared) {
+    add('SHORTFALL_DECLARED', 'A declaration since the snapshot closed settlement');
+  }
+  if (
+    !current.commitments.launched || current.commitments.outcome !== 0 || current.finance.refundsAvailable
+    || current.blockTime < BigInt(snapshot.cutoff.deadlineUtc) || current.blockTime >= BigInt(snapshot.cutoff.settlementEndUtc)
+  ) add('TIMING_OR_OUTCOME', 'Current chain time, refund state or outcome disallows settlement');
+}
+
+function readFailure(error, fallback) {
+  const message = String(error?.message ?? '');
+  for (const code of ['BLOCK_REORG', 'CHAIN_MISMATCH', 'UNSUPPORTED_CONTRACT', 'UNSUPPORTED_RULE']) {
+    if (message.includes(`${code}:`)) return code;
+  }
+  return message.includes('INCOMPLETE_PAGE:') ? 'INCOMPLETE_PAGINATION' : fallback;
+}
+
+export async function validateResult(client, { chainId, contract, version: number = 1 }, snapshot, proposal) {
+  const version = contractVersion(number);
   const problems = inspectSnapshot(snapshot);
   const add = (code, detail) => problems.push(problem(code, detail));
   const report = {
-    format: 'imd-judging-validation-v1', unsigned: true, snapshotDigest: snapshot?.digest ?? null,
+    format: version.validationFormat, unsigned: true, snapshotDigest: snapshot?.digest ?? null,
     source: snapshot?.source ?? null, snapshotBlock: snapshot?.block ?? null,
     checkedAtBlock: null, settlementReady: false, problems, settleArgs: null,
   };
   if (problems.length) return report;
-  if (snapshot.source.chainId !== chainId || snapshot.source.contract !== low(contract)) add('SOURCE_MISMATCH', 'CLI chain or contract differs from snapshot');
-  inspectProposal(snapshot, proposal, add);
-  if (problems.length) return report;
-  let actual;
-  try {
-    actual = await exportSnapshot(client, { chainId, contract, blockNumber: snapshot.block.number, confirmations: snapshot.block.confirmations, pageSize: snapshot.pagination.pageSize });
-  } catch (error) {
-    const message = String(error?.message ?? '');
-    const code = message.includes('BLOCK_REORG') ? 'BLOCK_REORG' : message.includes('INCOMPLETE_PAGE') ? 'INCOMPLETE_PAGINATION' : 'ONCHAIN_READ_FAILED';
-    add(code, 'Canonical snapshot could not be verified at the recorded block');
+  if (snapshot.format !== version.snapshotFormat || snapshot.source.chainId !== chainId || typeof contract !== 'string' || snapshot.source.contract !== low(contract)) {
+    add('SOURCE_MISMATCH', 'Selected version, chain or contract differs from snapshot');
     return report;
   }
-  if (actual.block.hash !== snapshot.block.hash) add('BLOCK_REORG', 'Recorded snapshot block was replaced at its height');
-  else if (actual.digest !== snapshot.digest) add('ONCHAIN_SNAPSHOT_MISMATCH', 'Snapshot differs from canonical onchain wishes, terms or balances');
-  if (problems.length) return report;
+  inspectProposal(snapshot, proposal, version, add);
+  if (problems.length) {
+    inspectTerms(snapshot, version, add);
+    return report;
+  }
+  let actual;
+  try {
+    if (await client.getChainId() !== chainId) throw new Error('CHAIN_MISMATCH: RPC chain differs from selected chain');
+    await assertCanonical(client, snapshot.block);
+    actual = await exportSnapshot(client, { chainId, contract, version: number, blockNumber: snapshot.block.number, confirmations: snapshot.block.confirmations, pageSize: snapshot.pagination.pageSize });
+  } catch (error) {
+    add(readFailure(error, 'ONCHAIN_READ_FAILED'), 'Canonical snapshot could not be verified at the recorded block');
+    return report;
+  }
+  if (actual.block.hash !== snapshot.block.hash) {
+    add('BLOCK_REORG', 'Recorded snapshot block was replaced at its height');
+    return report;
+  }
+  if (actual.digest !== snapshot.digest) {
+    add('ONCHAIN_SNAPSHOT_MISMATCH', 'Snapshot differs from canonical onchain wishes, terms or balances');
+    return report;
+  }
+  inspectTerms(snapshot, version, add);
   let current;
   try {
     const head = await client.getBlockNumber();
     const block = await client.getBlock({ blockNumber: head, includeTransactions: false });
-    if (!block.hash) throw new Error('Current block has no hash');
-    const read = reader(client, contract, block.hash);
-    current = { ...stateFields(await readState(read)), blockTime: dec(block.timestamp) };
+    if (!block.hash || block.number !== head || head < BigInt(snapshot.block.number) || block.timestamp < BigInt(snapshot.block.timestampUtc)) {
+      throw new Error('Current block is inconsistent with snapshot');
+    }
+    const runtime = await readRuntime(client, version, contract, block.hash);
+    if (version.number === 2 && runtime.runtimeCodeKeccak256 !== snapshot.source.runtimeCodeKeccak256) {
+      add('STATE_CHANGED', 'Current runtime differs from snapshot');
+    }
+    const read = reader(client, contract, block.hash, version.abi);
+    current = { ...stateFields(await readState(read, version, runtime.beneficiary), version), blockTime: block.timestamp };
+    await assertCanonical(client, snapshot.block);
     await assertCanonical(client, { number: dec(head), hash: block.hash });
     report.checkedAtBlock = { number: dec(head), hash: low(block.hash), timestampUtc: dec(block.timestamp) };
-  } catch {
-    add('CURRENT_READ_FAILED', 'Current canonical state could not be verified');
+  } catch (error) {
+    add(readFailure(error, 'CURRENT_READ_FAILED'), 'Current canonical state could not be verified');
     return report;
   }
-  inspectTerms(snapshot, current, add);
+  inspectCurrent(snapshot, current, add);
   report.settlementReady = problems.length === 0;
   if (report.settlementReady) report.settleArgs = { wishIds: proposal.winners.map(w => w.wishId) };
   return report;

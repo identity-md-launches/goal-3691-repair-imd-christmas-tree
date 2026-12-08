@@ -1,4 +1,4 @@
-// Checks added for the reviewed defects: KTX2 + branch contact in each exported LOD, LOD-independent
+// Checks added for the reviewed defects: external WebP textures (no KTX2) + branch contact in each exported LOD, LOD-independent
 // picking, cancellation reporting and the slot field parser.
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
@@ -60,15 +60,20 @@ async function trunkTriangles(path: string) {
 }
 
 describe("exported LODs", () => {
-  for (const lod of slotFile.model.lods) {
-    it(`${lod.path}: digest bound in the slot file, KTX2 textures, every slot contact within 2 mm of a decoded Trunk triangle`, async () => {
-      const bytes = readFileSync(`public/${lod.path}`);
-      expect(createHash("sha256").update(bytes).digest("hex")).toBe(lod.sha256);
+  it("the pinned slots-v1.json is reused byte for byte", () => {
+    expect(createHash("sha256").update(readFileSync("public/slots/slots-v1.json")).digest("hex")).toBe("e8b16598b7864600bfb8335ce697cf065409d7954572bcf8b4aa48b835aadec7");
+    expect(slotFile.model.lods.length).toBe(2);
+  });
+  for (const lod of [{ path: "models/balsam-fir-lod0.gltf" }, { path: "models/balsam-fir-lod1.gltf" }]) {
+    it(`${lod.path}: external same-origin WebP textures, no KTX2, every slot contact within 2 mm of a decoded Trunk triangle`, async () => {
+      const json = JSON.parse(readFileSync(`public/${lod.path}`, "utf8"));
+      expect(json.extensionsUsed ?? []).not.toContain("KHR_texture_basisu");
+      expect(json.images.map((i: { uri: string }) => i.uri).sort()).toEqual(["fir-bark-normal.webp", "fir-bark.webp", "fir-needles.webp"]);
+      for (const i of json.images) expect(i.uri).toMatch(/^[a-z0-9-]+\.webp$/);
       const { doc, tris } = await trunkTriangles(`public/${lod.path}`);
-      expect(doc.getRoot().listExtensionsUsed().map((e) => e.extensionName)).toContain("KHR_texture_basisu");
       const textures = doc.getRoot().listTextures();
       expect(textures.length).toBe(3);
-      for (const t of textures) expect(t.getMimeType()).toBe("image/ktx2");
+      for (const t of textures) expect(t.getMimeType()).toBe("image/webp");
       // uniform grid over triangle bounding boxes
       const C = 0.05, grid = new Map<string, number[]>();
       tris.forEach((tri, i) => {

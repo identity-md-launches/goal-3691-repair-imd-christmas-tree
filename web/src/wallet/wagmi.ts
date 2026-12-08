@@ -6,11 +6,11 @@ import { SITE_NAME, type Runtime } from "../config";
 
 export const walletConnectProjectId = ""; // only when a brief supplies one; this one does not
 
-export function makeWagmiConfig(rt: Runtime) {
+export function makeWagmiConfig(rt: Runtime, walletEnabled = true) {
   return createConfig({
     chains: [rt.chain],
-    multiInjectedProviderDiscovery: true,
-    connectors: [injected(), coinbaseWallet({ appName: SITE_NAME })],
+    multiInjectedProviderDiscovery: walletEnabled,
+    connectors: walletEnabled ? [injected(), coinbaseWallet({ appName: SITE_NAME })] : [],
     transports: { [rt.chain.id]: fallback(rt.rpcUrls.map((u) => http(u))) },
   });
 }

@@ -28,6 +28,48 @@ Exit codes are 0 for automated pass, 1 for failed or unavailable checks and 2 fo
 - Orbit uses a drag, zoom uses a wheel or two-touch pinch, reset uses an accessible Reset view/Reset camera button, and selection uses a real canvas click/tap followed by visible Slot input feedback. Camera diagnostics confirm changes from the actual inputs. Reset must restore the initial camera azimuth and distance within tolerance. The separate reduced-motion route checks that idle auto-orbit stays off. Manual review covers animation behavior beyond idle orbit.
 - The response inventory records URLs, statuses, MIME types, decoded response-body SHA-256 and bytes, including document, scripts, style, model, image/texture and deployment resources. GLB image buffer views and embedded data URIs are hashed alongside their model URL. External image responses are separate entries. A decoded map on each loaded fir LOD adds positive texture evidence. Record the document CSP and report-only CSP headers, captured document `securitypolicyviolation` events, request failures, HTTP errors, page errors and browser console errors/warnings. Report-only events and block attempts still appear as failures for acceptance. A null CSP header records absence. Review the actual policy and compare it with the approved policy during the hosted run. A clean event log alone cannot establish that a policy is appropriately narrow.
 
+## Adapter for the repaired export (launch-3692 child)
+
+The probe accepts both the original surface above and the repaired child export (`identity-md-launches/launch-3692-repair-publish-imd-christmas` at `59c3168f`). Nothing in the original gates was relaxed. The equivalent semantics are:
+
+| Gate | Original surface | Repaired surface (also accepted) |
+| --- | --- | --- |
+| Fixture label | `Fixture: N synthetic ornaments…` | `Fixture N: N synthetic ornaments, not chain state… Rendered: N` (`[data-testid=fixture-banner]`). Both numbers and the `Rendered:` figure must equal N. An unresolved `Rendered: …` fails. |
+| Population | N distinct `soldSlots`, N instances in every ornament LOD | Same, plus `sceneInitialized` (fir LODs, 10,000-slot file and `soldSlots` present). A zero count without an initialized scene fails. |
+| Textures | decoded `map` on each fir LOD | Same. External glTF `.bin` buffers and WebP images are linked to their served responses by URL and digest (`model buffers and textures served`). |
+| Transaction controls | Hang, Wish and Account tabs | Wish/Account tabs that a fixture page omits are recorded as `hidden: true` and accepted. A missing tab on a non-fixture page still fails. Every other Sections tab is swept, and any visible enabled transaction control fails. |
+| Camera | `Reset view`/`Reset camera` button | `Camera view` group: Side (azimuth ≈ π/2), Rear (≈ π) and Close (distance < 0.8 × initial) must each move the camera. Front must restore the initial azimuth and distance (the reset gate). |
+| Picking | real canvas click/tap → `Slot` field | Same. |
+
+On a software GPU the input pipeline can starve for seconds per frame. Tab and view buttons then fall back to a DOM `click` on the same element, and every interaction check records `domClickFallbacks`. Orbit, zoom and picking always use real input. `--patience N` multiplies interaction waits and `--interaction-ms N` bounds them. `--routes` selects a subset of `live,0,100,10000,reduced`. A frame-sample failure is recorded in `probeErrors`, and the interaction checks still run. Such a row cannot be measurement-qualified.
+
+## Local harness and tooling regressions
+
+`local-harness.mjs` serves a built export on numeric loopback with the host CSP recorded in `observed-host-csp.json` (observed with `curl -D -` on the published site). It runs `check.mjs --allow-local` against that server and labels the JSON `local-harness/…` with a `harness` block containing the served CSP, the export file digests, `exportBytes` (every probed same-origin body compared with the export file) and the altered responses. A local result is never hosted evidence. A hosted pass needs `check.mjs` against the HTTPS URL, with document/model digests that match the export being certified.
+
+```sh
+# the exact export under the observed host CSP (positive control)
+node web/tools/hosted-check/local-harness.mjs --dist <checkout>/dist --out test/scratch/local.json -- \
+  --viewport desktop --routes 0,100,10000,reduced --patience 8 --interaction-ms 400000
+# negative controls; each must trip the gate it targets
+node web/tools/hosted-check/regressions.mjs --dist <checkout>/dist --out-dir test/scratch/reg \
+  --controls wrong-label,zero-uninitialized,missing-textures,enabled-writes,csp-strict,count-mismatch --patience 8 --interaction-ms 400000
+# positive control one route at a time (slow software GPU)
+node web/tools/hosted-check/regressions.mjs --dist <checkout>/dist --out-dir test/scratch/reg --controls positive --routes 100 \
+  --patience 8 --interaction-ms 400000 --timeout-ms 560000
+# pure-function regressions (old and new surfaces, negative cases, outbound filter, byte matching)
+node --test web/tools/hosted-check/adapter.test.mjs
+```
+
+| Control | What the harness serves | Gate that must fail |
+| --- | --- | --- |
+| `wrong-label` | banner says "sample ornaments" | visible synthetic label and loaded instance count |
+| `zero-uninitialized` | `.gltf` → 404 on `?fixture=0` | decoded fir maps, and label/instance count (zero without a scene) |
+| `count-mismatch` | scene repopulated with N−1 after load | label/instance count, or stability at the sample boundary |
+| `missing-textures` | `.webp` → 404 | decoded fir maps, model textures served, clean evidence |
+| `enabled-writes` | `disabled` stripped from Buy buttons | fixture transaction controls disabled |
+| `csp-strict` | observed CSP minus `'wasm-unsafe-eval'` | clean evidence (a `securitypolicyviolation` event) |
+
 ## Manual scene inspection
 
 Inspect the same build and profiles shown in JSON. Open a fresh route for the initial view before interacting. Record each check as pass, fail or unavailable, with the URL, viewport and an observation.

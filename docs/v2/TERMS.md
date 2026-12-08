@@ -1,12 +1,12 @@
 # IMD Christmas Tree V2 terms
 
-`ImdChristmasTreeV2` is a standalone, undeployed adaptation of `ImdChristmasTree`. The constructor takes the initial owner, who is also the immutable founder and operations beneficiary. Ownership can subsequently move through the existing two-step transfer. This delivery contains no launch configuration.
+`ImdChristmasTreeV2` is a standalone, undeployed adaptation of `ImdChristmasTree`. Use `0x48E4E74fE1d0c14404cEB57B9fec5b21329C6ec9` as the constructor’s initial owner and immutable founder and operations beneficiary. Ownership can subsequently move through the existing two-step transfer. This delivery contains no launch configuration.
 
 ## Configuration and launch
 
 1. The owner calls `setFailureRule` with an explicit supported choice. Read `failureRuleConfigured()` before interpreting `failureRule()`. Solidity returns enum value 0 on a fresh deployment and the configuration flag starts false.
 2. The owner supplies a future entry deadline as UTC Unix seconds and a settlement duration in seconds. The deadline must be within 366 days at both setting and freeze. The window must be greater than zero and no longer than 365 days.
-3. The owner supplies an independent judge address, distinct from the current owner, pending owner and immutable fee beneficiary. The judge cannot become a pending owner after freeze.
+3. The owner supplies an independent judge address, distinct from the current owner, pending owner and immutable fee beneficiary. The configured judge cannot be nominated for ownership, including before freeze. To nominate a former draft judge, first appoint a different judge before freezing terms.
 4. The owner supplies ten ordered winner shares in basis points totaling 10,000. Each position corresponds to the wish ID at the same position in `settle`. Zero shares are supported, and settlement still requires ten distinct valid wish IDs. The last positive share receives any rounding remainder.
 5. The owner commits the exact published judging policy bytes via a nonzero SHA-256 digest and may include a URI. The policy should describe the selected timing and the qualifying and judging criteria, with equal eligibility for free wishes. The owner also supplies a nonzero slot data version and the nonzero SHA-256 digest of the exact slot dataset bytes.
 6. The owner reviews the published inputs and calls `freezeTerms()`. This validates and locks all the terms and emits `TermsFrozen`. Verify the onchain values against the published policy and slot files. The owner may later call `launch()` in a separate transaction before the frozen deadline. Only launch opens purchases and free wish submission, and both close at the deadline. An expired frozen configuration whose sale never opened cannot launch.

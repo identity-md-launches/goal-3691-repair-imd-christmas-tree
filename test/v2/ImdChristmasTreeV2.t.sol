@@ -4,6 +4,45 @@ pragma solidity 0.8.30;
 import {Test} from "forge-std/Test.sol";
 import {ImdChristmasTreeV2 as Tree} from "../../src/v2/ImdChristmasTreeV2.sol";
 
+contract ForceEther {
+    constructor(address payable target) payable {
+        selfdestruct(target);
+    }
+}
+
+contract ClaimReceiver {
+    enum Mode {
+        Reject,
+        Bubble,
+        Catch
+    }
+
+    Tree private immutable tree;
+    Mode private mode;
+    uint256 public received;
+
+    constructor(Tree target) {
+        tree = target;
+    }
+
+    function withdraw(Mode nextMode) external {
+        mode = nextMode;
+        tree.claim();
+    }
+
+    receive() external payable {
+        if (mode == Mode.Reject) revert();
+        if (mode == Mode.Bubble) tree.claim();
+
+        // Both repeated withdrawal and other state mutations must reject callback entry.
+        (bool claimed, bytes memory claimError) = address(tree).call(abi.encodeCall(Tree.claim, ()));
+        (bool entered, bytes memory entryError) = address(tree).call(abi.encodeCall(Tree.submitWish, ("callback")));
+        require(!claimed && bytes4(claimError) == Tree.Reentrant.selector);
+        require(!entered && bytes4(entryError) == Tree.Reentrant.selector);
+        received += msg.value;
+    }
+}
+
 contract ImdChristmasTreeV2Test is Test {
     // Synthetic local fixtures only. These addresses, timings, digests and shares are not deployment terms.
     uint256 private constant WINDOW = 7 days;
@@ -67,6 +106,7 @@ contract ImdChristmasTreeV2Test is Test {
     function testFreezeRequiresExplicitRuleAndSeparateLaunch() public {
         configureWithoutRule();
         assertFalse(tree.failureRuleConfigured());
+        assertEq(uint8(tree.failureRule()), 0);
         assertFalse(tree.termsFrozen());
         vm.expectRevert(Tree.InvalidConfiguration.selector);
         tree.freezeTerms();
@@ -110,9 +150,8 @@ contract ImdChristmasTreeV2Test is Test {
     function testFrozenTermsAndJudgeIndependenceSurviveOwnershipTransfer() public {
         configureWithoutRule();
         tree.setFailureRule(Tree.FailureRule.RefundBuyers);
-        tree.transferOwnership(JUDGE);
         vm.expectRevert(Tree.InvalidConfiguration.selector);
-        tree.freezeTerms();
+        tree.transferOwnership(JUDGE);
         tree.transferOwnership(ALICE);
         tree.freezeTerms();
 
@@ -143,6 +182,132 @@ contract ImdChristmasTreeV2Test is Test {
         tree.freezeTerms();
         tree.launch();
         vm.stopPrank();
+
+        buy(BOB, 0, "", address(0));
+        assertEq(tree.claimable(address(this)), 0.00015 ether);
+        assertEq(tree.claimable(ALICE), 0);
+    }
+
+    function testJudgeCannotAcquireDraftOwnershipOrBeSelectedFromOwnerRoles() public {
+        address initialOwner = 0x48E4E74fE1d0c14404cEB57B9fec5b21329C6ec9;
+        Tree draft = new Tree(initialOwner);
+        assertEq(draft.owner(), initialOwner);
+        assertEq(draft.feeBeneficiary(), initialOwner);
+        vm.startPrank(initialOwner);
+        draft.transferOwnership(ALICE);
+        vm.expectRevert(Tree.InvalidConfiguration.selector);
+        draft.setJudge(ALICE);
+        draft.setJudge(JUDGE);
+        vm.expectRevert(Tree.InvalidConfiguration.selector);
+        draft.transferOwnership(JUDGE);
+        vm.stopPrank();
+        vm.prank(JUDGE);
+        vm.expectRevert(Tree.Unauthorized.selector);
+        draft.acceptOwnership();
+        assertEq(draft.pendingOwner(), ALICE);
+
+        vm.startPrank(ALICE);
+        draft.acceptOwnership();
+        vm.expectRevert(Tree.InvalidConfiguration.selector);
+        draft.setJudge(ALICE);
+        vm.expectRevert(Tree.InvalidConfiguration.selector);
+        draft.setJudge(initialOwner);
+        // The owner can change a draft judge before nominating the former judge.
+        draft.setJudge(BOB);
+        draft.transferOwnership(JUDGE);
+        vm.stopPrank();
+        vm.prank(JUDGE);
+        draft.acceptOwnership();
+        assertEq(draft.owner(), JUDGE);
+        assertEq(draft.judge(), BOB);
+        assertEq(draft.feeBeneficiary(), initialOwner);
+    }
+
+    function testClaimFailureIsAtomicAndCaughtReentryPaysExactlyOnce() public {
+        open(Tree.FailureRule.RefundBuyers);
+        ClaimReceiver receiver = new ClaimReceiver(tree);
+        vm.deal(address(receiver), 1 ether);
+        buy(address(receiver), 0, "", address(0));
+        buy(ALICE, 1, "", address(receiver));
+        uint256 credit = 0.00025 ether;
+        uint256 pulled = credit + 0.0003 ether;
+        uint256 gifts = 0.00145 ether;
+
+        vm.expectRevert(Tree.TransferFailed.selector);
+        receiver.withdraw(ClaimReceiver.Mode.Reject);
+        assertReserve(gifts, pulled);
+        assertEq(tree.claimable(address(receiver)), credit);
+        vm.expectRevert(Tree.TransferFailed.selector);
+        receiver.withdraw(ClaimReceiver.Mode.Bubble);
+        assertReserve(gifts, pulled);
+        assertEq(tree.claimable(address(receiver)), credit);
+        assertEq(receiver.received(), 0);
+
+        receiver.withdraw(ClaimReceiver.Mode.Catch);
+        assertReserve(gifts, pulled - credit);
+        assertEq(receiver.received(), credit);
+        assertEq(tree.wishCount(), 0);
+        vm.expectRevert(Tree.NothingToClaim.selector);
+        receiver.withdraw(ClaimReceiver.Mode.Catch);
+    }
+
+    function testSettlementRoundingValidationAndSurplus() public {
+        configureWithoutRule();
+        uint16[10] memory shares;
+        shares[0] = 3333;
+        shares[1] = 3333;
+        shares[7] = 3334;
+        tree.setWinnerSharesBps(shares);
+        tree.setFailureRule(Tree.FailureRule.RefundAtSettlementEnd);
+        tree.freezeTerms();
+        tree.launch();
+        uint256[10] memory ids = freeWishes(10);
+        buy(ALICE, 9999, "paid wish", address(0));
+        uint256 gift = 0.00085 ether;
+        uint256 surplus = 7 wei;
+        vm.deal(address(this), surplus);
+        new ForceEther{value: surplus}(payable(address(tree)));
+        assertEq(address(tree).balance, 0.001 ether + surplus);
+
+        vm.prank(ALICE);
+        vm.expectRevert(Tree.InvalidSlot.selector);
+        tree.buy{value: 0.001 ether}(10_000, 1, 0, "", address(0));
+        vm.warp(end - 1);
+        vm.prank(JUDGE);
+        vm.expectRevert(Tree.SettlementUnavailable.selector);
+        tree.settle(ids);
+        vm.warp(end);
+        vm.prank(BOB);
+        vm.expectRevert(Tree.NotOpen.selector);
+        tree.submitWish("too late");
+        vm.expectRevert(Tree.NotOpen.selector);
+        buy(BOB, 0, "", address(0));
+
+        ids[9] = 11;
+        vm.prank(JUDGE);
+        vm.expectRevert(Tree.InvalidWishId.selector);
+        tree.settle(ids);
+        ids[9] = 8;
+        vm.prank(JUDGE);
+        vm.expectRevert(Tree.DuplicateWish.selector);
+        tree.settle(ids);
+        assertEq(tree.treasury(), gift);
+        ids[9] = 9;
+        vm.prank(JUDGE);
+        tree.settle(ids);
+
+        // A wei-level remainder cannot occur with the current prices and basis points.
+        uint256 firstShare = gift * 3333 / 10_000;
+        assertEq(tree.claimable(address(0x200)), firstShare);
+        assertEq(tree.claimable(address(0x201)), firstShare);
+        assertEq(tree.claimable(address(0x207)), gift - 2 * firstShare);
+        assertEq(tree.claimable(address(0x208)), 0);
+        assertEq(tree.claimable(address(0x209)), 0);
+        assertEq(tree.treasury(), 0);
+        assertEq(tree.totalClaimable(), 0.001 ether);
+        assertEq(address(tree).balance - tree.totalClaimable(), surplus);
+        assertEq(tree.wishesPage(9, 2)[1].author, ALICE);
+        assertEq(tree.ornamentsPage(0, 1)[0].slot, 9999);
     }
 
     function testLegacyEntryShortfallAndExactPerBuyerRefunds() public {
@@ -250,6 +415,9 @@ contract ImdChristmasTreeV2Test is Test {
         assertFalse(tree.refundsAvailable());
         vm.warp(end + WINDOW);
         assertTrue(tree.refundsAvailable());
+        vm.prank(JUDGE);
+        vm.expectRevert(Tree.RefundUnavailable.selector);
+        tree.declareShortfall();
         vm.prank(JUDGE);
         vm.expectRevert(Tree.SettlementUnavailable.selector);
         tree.settle(ids);

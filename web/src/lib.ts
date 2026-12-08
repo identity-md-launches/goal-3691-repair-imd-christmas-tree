@@ -18,13 +18,16 @@ export function formatEth(wei: bigint, digits = 6) {
 
 export function formatUtc(ts: bigint) {
   if (ts === 0n) return "Not set";
-  return new Date(Number(ts) * 1000).toISOString().replace("T", " ").replace(/:\d\d\.\d+Z$/, " UTC");
+  return new Date(Number(ts) * 1000).toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
 }
 
 export function formatDuration(sec: bigint) {
   if (sec === 0n) return "Not set";
-  const d = sec / 86400n, h = (sec % 86400n) / 3600n;
-  return `${d} days${h ? ` ${h} h` : ""}`;
+  const days = sec / 86400n;
+  const hours = sec % 86400n / 3600n;
+  const minutes = sec % 3600n / 60n;
+  const seconds = sec % 60n;
+  return [days && `${days} d`, hours && `${hours} h`, minutes && `${minutes} min`, seconds && `${seconds} s`].filter(Boolean).join(" ");
 }
 
 export async function sha256Hex(bytes: ArrayBuffer | Uint8Array) {
@@ -38,7 +41,7 @@ export const ERROR_TEXT: Record<string, string> = {
   Unauthorized: "This wallet is not allowed to do that.",
   InvalidAddress: "Enter a nonzero address.",
   Frozen: "Settings froze at launch and cannot change.",
-  InvalidConfiguration: "A launch setting is missing or out of range. Check the setup list.",
+  InvalidConfiguration: "A launch setting is missing or out of range. See Rules for the confirmed terms.",
   UnsupportedFailureRule: "Only RefundBuyers (0) is supported.",
   NotOpen: "Sales and wishes are not open right now.",
   InvalidSlot: "Pick a slot from 0 to 9999.",

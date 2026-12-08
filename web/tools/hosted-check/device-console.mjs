@@ -1,4 +1,4 @@
-import { correctFixture, measureFrames, sceneEvidence, sceneReady } from "./measurement.mjs";
+import { correctFixture, measureFrames, parseFixtureLabel, sceneEvidence, sceneReady } from "./measurement.mjs";
 
 // Emit a self-contained expression for the remote console of a physically attached phone.
 const fixture = process.argv[2];
@@ -11,6 +11,7 @@ if (!["0", "100", "10000"].includes(fixture) || process.argv.length !== 3) {
     const measureFrames = ${measureFrames};
     const sceneEvidence = ${sceneEvidence};
     const sceneReady = ${sceneReady};
+    const parseFixtureLabel = ${parseFixtureLabel};
     const correctFixture = ${correctFixture};
     const url = new URL(location.href);
     if (url.protocol !== "https:" || url.hash || url.searchParams.getAll("fixture").join(",") !== String(count)) {

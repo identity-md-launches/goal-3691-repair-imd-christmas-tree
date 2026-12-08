@@ -9,7 +9,8 @@ export const SITE_DESCRIPTION = "Hang an ornament with a wish on a shared 3D fir
 
 export const DEPLOYMENT_URL = "./imd-deployment.json";
 export const SLOT_FILE_URL = "./slots/slots-v1.json";
-export const MODEL_LOD_URLS = ["./models/balsam-fir-lod0.glb", "./models/balsam-fir-lod1.glb"] as const;
+export const MODEL_LOD_URLS = ["./models/balsam-fir-lod0.gltf", "./models/balsam-fir-lod1.gltf"] as const;
+export const NOTICES_URL = "./notices.html";
 
 /** Reads use the block this many blocks behind the head, so a one-block reorg never shows. */
 export const CONFIRMATIONS = 2n;

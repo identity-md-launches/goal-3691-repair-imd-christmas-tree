@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium } from "@playwright/test";
 import { measureFrames, sceneEvidence, sceneReady, correctFixture } from "./measurement.mjs";
-import { initialCamera, controlEvidence, interact } from "./interactions.mjs";
+import { initialCamera, controlEvidence, controlsSafe, interact } from "./interactions.mjs";
 import { observePage } from "./evidence.mjs";
 import { installSafety } from "./safety.mjs";
 
@@ -16,6 +16,9 @@ const usage = `Usage: node web/tools/hosted-check/check.mjs <https-url> [options
   --out FILE                      JSON destination (default stdout)
   --screenshots DIR               capture initial views for manual inspection
   --allow-local                   permit HTTP on numeric loopback for a local control
+  --patience N                    multiply interaction waits for slow software GPUs (1-20, default 1)
+  --interaction-ms N              wall-clock bound for the interaction checks (default 40000)
+  --routes LIST                   subset of live,0,100,10000,reduced (default all, in that order)
   --help                          show this usage
 Exit 0: automated checks passed. 1: failed or unavailable checks. 2: invocation/runtime failure.`;
 
@@ -23,7 +26,6 @@ const profiles = {
   desktop: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 },
   mobile: { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true },
 };
-const fixtureCounts = [0, 100, 10000];
 
 function options() {
   const { values, positionals } = parseArgs({
@@ -34,6 +36,8 @@ function options() {
       "sample-ms": { type: "string", default: "5000" },
       swiftshader: { type: "boolean" }, out: { type: "string" }, screenshots: { type: "string" },
       "allow-local": { type: "boolean" }, help: { type: "boolean" },
+      routes: { type: "string", default: "live,0,100,10000,reduced" },
+      patience: { type: "string", default: "1" }, "interaction-ms": { type: "string", default: "40000" },
     },
   });
   if (values.help) return null;
@@ -50,10 +54,17 @@ function options() {
     if (!/^\d+$/.test(value) || Number(value) < minimum || Number(value) > 120000) throw new Error("Invalid duration");
     return Number(value);
   }
+  const known = { live: [null, false], 0: [0, false], 100: [100, false], 10000: [10000, false], reduced: [null, true] };
+  const routes = values.routes.split(",").map((route) => route.trim());
+  if (!routes.length || routes.some((route) => !Object.hasOwn(known, route)) || new Set(routes).size !== routes.length) {
+    throw new Error("Unknown or repeated route");
+  }
   return {
-    base, local, selectedProfiles, swiftshader: values.swiftshader === true, out: values.out,
+    routes: routes.map((route) => known[route]), routeNames: routes, base, local, selectedProfiles, swiftshader: values.swiftshader === true, out: values.out,
     screenshots: values.screenshots, warmupMs: milliseconds(values["warmup-ms"], 0),
     sampleMs: milliseconds(values["sample-ms"], 1000),
+    patience: (() => { const n = Number(values.patience); if (!Number.isInteger(n) || n < 1 || n > 20) throw new Error("Invalid patience"); return n; })(),
+    interactionMs: (() => { const n = Number(values["interaction-ms"]); if (!Number.isInteger(n) || n < 10000 || n > 900000) throw new Error("Invalid interaction bound"); return n; })(),
   };
 }
 
@@ -101,6 +112,11 @@ async function run(browser, config, profile, fixture, reduced = false) {
       return (scene?.treeLod?.levels?.length > 0 && scene.slots && !message)
         || /did not load|could not start WebGL/i.test(message);
     }, null, { timeout: 25000 }).catch(() => {});
+    // The repaired banner fills "Rendered: N" one React commit after the scene; wait briefly for it to resolve.
+    await page.waitForFunction(() => {
+      const figure = document.querySelector('[data-testid="fixture-banner"] [data-testid="rendered-count"]');
+      return !figure || /^[\d,]+$/.test(figure.textContent.trim());
+    }, null, { timeout: 3000 }).catch(() => {});
     row.scene = await page.evaluate(sceneEvidence);
     const ready = sceneReady(row.scene);
     check("WebGL fir LODs have decoded material maps", ready);
@@ -124,26 +140,31 @@ async function run(browser, config, profile, fixture, reduced = false) {
         && drift !== null && drift < 0.01, { driftRadians: drift });
     } else {
       if (fixture !== null && matchingPopulation && routeMatches) {
-        row.controls = await controlEvidence(page);
-        check("fixture transaction controls disabled", row.controls.every(({ passed }) => passed));
+        row.controls = await controlEvidence(page, { fixture: true });
+        check("fixture transaction controls disabled", controlsSafe(row.controls));
       }
-      const controlsSafe = fixture === null || (row.controls.length === 3 && row.controls.every(({ passed }) => passed));
-      if (routeMatches && response?.ok() && ready && matchingPopulation && controlsSafe) {
-        row.frameSample = await limit(page.evaluate(measureFrames, { warmupMs: config.warmupMs, sampleMs: config.sampleMs }),
-          config.warmupMs + config.sampleMs + 12000, "Frame collection exceeded the wall-clock limit");
+      const safeControls = fixture === null || controlsSafe(row.controls);
+      if (routeMatches && response?.ok() && ready && matchingPopulation && safeControls) {
+        try {
+          row.frameSample = await limit(page.evaluate(measureFrames, { warmupMs: config.warmupMs, sampleMs: config.sampleMs }),
+            config.warmupMs + config.sampleMs + 12000, "Frame collection exceeded the wall-clock limit");
+        } catch (error) {
+          // Record the sampling failure (the row cannot qualify) but still run the interaction checks.
+          row.probeErrors.push(`frame sample: ${error.message}`);
+        }
         row.sceneAfterSample = await page.evaluate(sceneEvidence);
-        sampled = sceneReady(row.sceneAfterSample)
+        sampled = !!row.frameSample && sceneReady(row.sceneAfterSample)
           && (fixture === null ? row.sceneAfterSample.visibleFixtureLabels === 0 : correctFixture(row.sceneAfterSample, fixture));
         check("scene and population stable at sample boundaries", sampled);
       }
       // Use the live route for baseline input checks even when the imported site has no query fixtures.
-      if (routeMatches && ready && initial && matchingPopulation && controlsSafe) {
-        row.checks.push(...await limit(interact(page, context, profile === "mobile", initial), 40000,
+      if (routeMatches && ready && initial && matchingPopulation && safeControls) {
+        row.checks.push(...await limit(interact(page, context, profile === "mobile", initial, { patience: config.patience }), config.interactionMs,
           "Scene interactions exceeded the wall-clock limit"));
         if (fixture !== null) {
-          const finalControls = await controlEvidence(page);
+          const finalControls = await controlEvidence(page, { fixture: true });
           row.controls.push(...finalControls.map((group) => ({ ...group, afterInteractions: true })));
-          check("fixture controls still disabled after input", finalControls.every(({ passed }) => passed));
+          check("fixture controls still disabled after input", controlsSafe(finalControls));
         }
       }
     }
@@ -158,6 +179,11 @@ async function run(browser, config, profile, fixture, reduced = false) {
     const identity = row.assets.some((asset) => asset.kind === "document" && asset.url === row.finalUrl && asset.sha256)
       && row.assets.some((asset) => asset.kind === "model" && asset.sha256);
     check("served document and model digests captured", identity);
+    const models = row.assets.filter((asset) => asset.kind === "model" && Array.isArray(asset.images));
+    const linked = (item) => item.source !== "external" || (item.servedSha256 && item.servedStatus < 300);
+    check("model buffers and textures served", models.length > 0
+      && models.every((model) => model.images.every(linked) && (model.buffers ?? []).every(linked)),
+    models.map(({ url, images, buffers = [] }) => ({ url, missing: [...images, ...buffers].filter((item) => !linked(item)).map((item) => item.url ?? item.uri) })));
     const healthy = row.probeErrors.length === 0 && row.pageErrors.length === 0 && row.httpErrors.length === 0
       && row.failedRequests.length === 0 && row.blockedRequests.length === 0 && row.cspEvents.length === 0
       && row.assets.every((asset) => !asset.error) && row.console.every(({ type }) => type !== "error");
@@ -181,15 +207,16 @@ async function main() {
     args: config.swiftshader ? ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] : [],
   });
   const result = {
-    schemaVersion: 1, testedAt: new Date().toISOString(), baseUrl: config.base.href,
+    schemaVersion: 1, adapter: "hosted-check/2 (original + launch-3692 child surfaces)", testedAt: new Date().toISOString(), baseUrl: config.base.href,
     target: config.local ? "local-control" : "https-site", execution: "headless-chromium-emulation",
     browserVersion: browser.version(), requestedSoftwareGpu: config.swiftshader,
     sampling: { source: "requestAnimationFrame", warmupMs: config.warmupMs, sampleMs: config.sampleMs },
-    manualReview: "pending", runs: [], automatedPass: false,
+    interactionBounds: { patience: config.patience, interactionMs: config.interactionMs },
+    routes: config.routeNames, manualReview: "pending", runs: [], automatedPass: false,
   };
   try {
     for (const profile of config.selectedProfiles) {
-      for (const [fixture, reduced] of [[null, false], ...fixtureCounts.map((count) => [count, false]), [null, true]]) {
+      for (const [fixture, reduced] of config.routes) {
         const row = await run(browser, config, profile, fixture, reduced);
         result.runs.push(row);
         const route = row.fixture === null ? row.mode : `fixture=${row.fixture}`;

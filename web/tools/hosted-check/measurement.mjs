@@ -65,21 +65,28 @@ export function sceneEvidence() {
   const lods = (scene?.treeLod?.levels ?? []).map(({ object }) => {
     let meshes = 0;
     let mappedMeshes = 0;
+    const maps = new Set();
     object.traverse((mesh) => {
       if (!mesh.isMesh) return;
       meshes++;
       const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-      if (materials.some((material) => material?.map?.image?.width > 0 && material.map.image.height > 0)) mappedMeshes++;
+      const decoded = materials.filter((material) => material?.map?.image?.width > 0 && material.map.image.height > 0);
+      if (decoded.length) mappedMeshes++;
+      for (const { map } of decoded) maps.add(`${map.image.width}x${map.image.height}${map.isCompressedTexture ? " compressed" : ""}`);
     });
-    return { meshes, mappedMeshes };
+    return { meshes, mappedMeshes, maps: [...maps] };
   });
-  const labels = [...document.querySelectorAll('[role="status"], .fixture')].filter((element) => {
-    if (!/^\s*Fixture:/i.test(element.textContent) || !element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+  // Accept the original banner ("Fixture: N synthetic ornaments") and the repaired one
+  // ("Fixture N: N synthetic ornaments, … Rendered: N") from either selector.
+  const labels = [...new Set(document.querySelectorAll('[role="status"], .fixture, [data-testid="fixture-banner"]'))].filter((element) => {
+    if (!/^\s*Fixture(?:\s+[\d,]+)?\s*:/i.test(element.textContent) || !element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
     const bounds = element.getBoundingClientRect();
     return bounds.width > 0 && bounds.height > 0 && bounds.left < innerWidth && bounds.right > 0
       && bounds.top < innerHeight && bounds.bottom > 0;
   });
   const label = labels.length === 1 ? labels[0].textContent.trim() : null;
+  const renderedText = labels.length === 1
+    ? labels[0].querySelector('[data-testid="rendered-count"]')?.textContent.trim() ?? null : null;
   const ornaments = scene?.ornamentCounts?.()?.levels ?? [];
   const slots = scene?.soldSlots;
   const confirmed = [...document.querySelectorAll('a[href*="/block/"]')].find((a) => /^\d+$/.test(a.textContent.trim()));
@@ -88,7 +95,9 @@ export function sceneEvidence() {
       canvasHeight: canvas?.height ?? null, touchPoints: navigator.maxTouchPoints },
     renderer, rendererClass, lods, ornaments,
     distinctSlots: Array.isArray(slots) ? new Set(slots).size : null,
-    fixtureLabel: label, visibleFixtureLabels: labels.length,
+    fixtureLabel: label, visibleFixtureLabels: labels.length, renderedLabel: renderedText,
+    sceneInitialized: !!scene && (scene.treeLod?.levels?.length ?? 0) > 0 && (scene.slots?.count ?? scene.slots?.slots?.length ?? 0) > 0
+      && Array.isArray(slots),
     sceneMessage: document.querySelector(".scene-msg")?.textContent ?? null,
     stats: scene?.stats?.() ?? null,
     confirmedBlock: confirmed?.textContent.trim() ?? null,
@@ -105,9 +114,21 @@ export function sceneReady(evidence) {
     && evidence.lods.every(({ meshes, mappedMeshes }) => meshes > 0 && mappedMeshes > 0);
 }
 
+// Parses both banner forms. Returns null when the text is not a synthetic fixture label.
+export function parseFixtureLabel(text) {
+  const match = /^\s*Fixture(?:\s+([\d,]+))?\s*:\s*([\d,]+)\s+synthetic ornaments\b/i.exec(text ?? "");
+  if (!match) return null;
+  const number = (value) => value === undefined ? null : /^\d{1,3}(?:,\d{3})*$|^\d+$/.test(value) ? Number(value.replaceAll(",", "")) : NaN;
+  return { prefix: number(match[1]), count: number(match[2]) };
+}
+
 export function correctFixture(evidence, count) {
-  const match = /^Fixture:\s*([\d,]+)\s+synthetic ornaments\b/i.exec(evidence.fixtureLabel ?? "");
-  return !!match && [String(count), count.toLocaleString("en-US")].includes(match[1])
+  const label = parseFixtureLabel(evidence.fixtureLabel);
+  // A "Rendered:" figure inside the banner, when present, must have resolved to the same count.
+  const rendered = evidence.renderedLabel === undefined || evidence.renderedLabel === null ? true
+    : /^[\d,]+$/.test(evidence.renderedLabel) && Number(evidence.renderedLabel.replaceAll(",", "")) === count;
+  return !!label && label.count === count && (label.prefix === null || label.prefix === count) && rendered
+    && evidence.sceneInitialized !== false
     && evidence.ornaments.length > 0 && evidence.ornaments.every((n) => n === count)
     && evidence.distinctSlots === count;
 }

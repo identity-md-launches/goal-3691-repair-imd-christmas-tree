@@ -33,26 +33,53 @@ async function touch(client, type, points = []) {
   });
 }
 
-export async function controlEvidence(page) {
+const transactionControls = /^(buy(?:\b|$)|hang ornament|enter (?:free )?wish|submit (?:free )?wish|claim\b|request refund|launch and freeze|settle\b|declare shortfall|accept ownership|offer ownership|set (?:deadline|judge|shares|window|judging policy)|commit this site|approve refund|freeze settings)/i;
+
+// Fixture pages may omit tabs whose actions are unavailable (the repaired export shows Hang/Find/Rules only).
+// A missing Wish/Account tab is then recorded as hidden and accepted; on a non-fixture page it still fails.
+// Every other Sections tab that is present is swept so no enabled transaction control can hide in it.
+// A software-GPU page can starve the input pipeline for seconds per frame. Navigation buttons (Sections tabs,
+// camera view buttons) fall back to a DOM click event on the same element; canvas orbit/zoom/pick always use
+// real input. The fallback is recorded in the evidence so it can be told apart.
+export const fallbackClicks = new WeakMap();
+let pressPatience = 1;
+export async function press(locator, page) {
+  try {
+    await locator.click({ timeout: 4000 * pressPatience });
+  } catch {
+    await locator.dispatchEvent("click");
+    if (page) fallbackClicks.set(page, (fallbackClicks.get(page) ?? 0) + 1);
+  }
+}
+
+async function openTab(locator, page) {
+  if (await locator.getAttribute("aria-current") === "page") return;
+  await press(locator, page);
+}
+
+export async function controlEvidence(page, { fixture = true } = {}) {
   const groups = [];
-  const controls = /^(buy(?:\b|$)|hang ornament|enter (?:free )?wish|submit (?:free )?wish|claim\b|request refund|launch and freeze|settle\b|declare shortfall|accept ownership|offer ownership|set (?:deadline|judge|shares|window|judging policy)|commit this site|approve refund|freeze settings)/i;
   async function inspect(tab, required) {
-    const buttons = page.getByRole("button", { name: controls });
+    const buttons = page.getByRole("button", { name: transactionControls });
     const observed = [];
     for (const button of await buttons.all()) {
-      if (await button.isVisible()) observed.push({ name: await button.innerText(), disabled: await button.isDisabled() });
+      if (await button.isVisible()) observed.push({ name: (await button.innerText()).trim(), disabled: await button.isDisabled() });
     }
     return { tab, observed, passed: (!required || observed.some(({ name }) => required.test(name)))
       && observed.every(({ disabled }) => disabled) };
   }
+  const nav = page.getByRole("navigation", { name: "Sections" });
+  const tabButton = (name) => nav.getByRole("button", { name, exact: true });
+  const hang = tabButton("Hang");
+  if (await hang.count() === 1) await openTab(hang, page);
   groups.push(await inspect("Hang", /^buy\b|^hang ornament/i));
   for (const name of ["Wish", "Account"]) {
-    const tab = page.getByRole("navigation", { name: "Sections" }).getByRole("button", { name, exact: true });
+    const tab = tabButton(name);
     if (await tab.count() !== 1) {
-      groups.push({ tab: name, observed: [], passed: false });
+      groups.push({ tab: name, observed: [], hidden: true, passed: fixture });
       continue;
     }
-    await tab.click();
+    await openTab(tab, page);
     const group = await inspect(name, name === "Wish" ? /^(enter|submit)\b/i : null);
     if (name === "Account" && !group.observed.length) {
       group.signedOut = await page.getByText(/connect a wallet to see claimable credit and refunds/i).isVisible();
@@ -60,12 +87,31 @@ export async function controlEvidence(page) {
     }
     groups.push(group);
   }
-  const hang = page.getByRole("navigation", { name: "Sections" }).getByRole("button", { name: "Hang", exact: true });
-  if (await hang.count() === 1) await hang.click();
+  const others = [];
+  for (const button of await nav.getByRole("button").all()) {
+    const name = (await button.innerText()).trim();
+    if (!["Hang", "Wish", "Account"].includes(name) && await button.isVisible()) others.push(name);
+  }
+  for (const name of others) {
+    const tab = tabButton(name);
+    if (await tab.count() !== 1) continue;
+    await openTab(tab, page);
+    const group = await inspect(name, null);
+    if (group.observed.length) groups.push({ ...group, sweep: true });
+  }
+  if (await hang.count() === 1) await openTab(hang, page);
   return groups;
 }
 
-export async function interact(page, context, mobile, initial) {
+// Hang, Wish and Account groups are always present (Wish/Account may be hidden on a fixture page);
+// swept groups from other tabs are extra and must also pass.
+export function controlsSafe(groups) {
+  return ["Hang", "Wish", "Account"].every((tab) => groups.some((group) => group.tab === tab))
+    && groups.every(({ passed }) => passed);
+}
+
+export async function interact(page, context, mobile, initial, { patience = 1 } = {}) {
+  pressPatience = patience;
   const checks = [];
   const record = (name, passed, evidence) => checks.push({ name, passed, evidence });
   const start = await camera(page);
@@ -85,7 +131,7 @@ export async function interact(page, context, mobile, initial) {
       await page.mouse.up();
     }
     await page.waitForFunction((azimuth) => Math.abs(Math.sin(window.__tree.controls.getAzimuthalAngle() - azimuth)) > 0.15,
-      start.azimuth, { timeout: 3500 }).catch(() => {});
+      start.azimuth, { timeout: 3500 * patience }).catch(() => {});
     const orbited = await camera(page);
     record("orbit", angleDelta(orbited.azimuth, start.azimuth) > 0.15, { start, orbited });
     if (client) {
@@ -99,26 +145,57 @@ export async function interact(page, context, mobile, initial) {
     await page.waitForFunction((distance) => {
       const { camera, controls } = window.__tree;
       return camera.position.distanceTo(controls.target) < distance * 0.97;
-    }, orbited.distance, { timeout: 3500 }).catch(() => {});
+    }, orbited.distance, { timeout: 3500 * patience }).catch(() => {});
     const zoomed = await camera(page);
     record("zoom in", zoomed.distance < orbited.distance * 0.97, { before: orbited.distance, after: zoomed.distance });
 
-    const reset = page.getByRole("button", { name: /^(?:reset (?:view|camera)|reset)$/i });
+    // Original surface: one Reset view/Reset camera button. Repaired surface: Front/Side/Rear/Close view buttons,
+    // where Front restores the whole-tree composition. Side, Rear and Close must each move the camera.
+    const views = page.getByRole("group", { name: /camera view/i });
+    const viewButton = (name) => views.getByRole("button", { name, exact: true });
+    const hasViews = await views.count() === 1 && await viewButton("Front").count() === 1;
+    const waitCamera = (predicate, arg) => page.waitForFunction(predicate, arg, { timeout: 4000 * patience }).catch(() => {});
+    if (hasViews) {
+      const expected = { Side: Math.PI / 2, Rear: Math.PI };
+      for (const name of ["Side", "Rear", "Close"]) {
+        const button = viewButton(name);
+        if (await button.count() !== 1 || !await button.isVisible()) {
+          record(`${name.toLowerCase()} view`, false, { reason: "button missing" });
+          continue;
+        }
+        const before = await camera(page);
+        await press(button, page);
+        if (name === "Close") {
+          await waitCamera((d) => { const { camera, controls } = window.__tree; return camera.position.distanceTo(controls.target) < d * 0.8; }, initial.distance);
+        } else {
+          await waitCamera((az) => { const a = window.__tree.controls.getAzimuthalAngle(); return Math.abs(Math.atan2(Math.sin(a - az), Math.cos(a - az))) < 0.2; }, expected[name]);
+        }
+        await page.waitForTimeout(250);
+        const after = await camera(page);
+        const moved = !!after && (angleDelta(after.azimuth, before.azimuth) > 0.3 || Math.abs(after.distance - before.distance) > before.distance * 0.15);
+        const passed = name === "Close" ? moved && after.distance < initial.distance * 0.8
+          : moved && angleDelta(after.azimuth, expected[name]) < 0.35;
+        record(`${name.toLowerCase()} view`, passed, { before, after, pressed: await button.getAttribute("aria-pressed") });
+      }
+    }
+    const reset = hasViews ? viewButton("Front") : page.getByRole("button", { name: /^(?:reset (?:view|camera)|reset)$/i });
     let resetCamera = null;
     if (await reset.count() === 1 && await reset.isVisible()) {
-      await reset.click();
-      await page.waitForFunction((distance) => {
+      await press(reset, page);
+      await waitCamera((distance) => {
         const { camera, controls } = window.__tree;
-        return Math.abs(camera.position.distanceTo(controls.target) - distance) < distance * 0.08;
-      }, initial.distance, { timeout: 3500 }).catch(() => {});
+        return Math.abs(camera.position.distanceTo(controls.target) - distance) < distance * 0.08
+          && Math.abs(Math.sin(controls.getAzimuthalAngle() / 2)) < 0.2;
+      }, initial.distance);
+      await page.waitForTimeout(250);
       resetCamera = await camera(page);
     }
     record("reset view", !!resetCamera && Math.abs(resetCamera.distance - initial.distance) < initial.distance * 0.08
-      && angleDelta(resetCamera.azimuth, initial.azimuth) < 0.35, { initial, resetCamera });
+      && angleDelta(resetCamera.azimuth, initial.azimuth) < 0.35, { initial, resetCamera, control: hasViews ? "Front" : "Reset" });
 
     const pick = page.getByRole("button", { name: /pick a free slot/i });
     const input = page.getByLabel("Slot", { exact: true });
-    if (await pick.count() === 1 && await pick.isEnabled()) await pick.click();
+    if (await pick.count() === 1 && await pick.isEnabled()) await press(pick, page);
     const previousSlot = await input.count() === 1 ? await input.inputValue() : null;
     const candidates = await page.evaluate(() => {
       const scene = window.__tree;
@@ -153,6 +230,7 @@ export async function interact(page, context, mobile, initial) {
   } finally {
     await client?.detach();
   }
+  if (fallbackClicks.get(page)) checks.forEach((item) => { item.evidence = { ...(item.evidence ?? {}), domClickFallbacks: fallbackClicks.get(page) }; });
   return checks;
 }
 

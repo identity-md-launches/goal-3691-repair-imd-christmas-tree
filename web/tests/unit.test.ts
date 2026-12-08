@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { encodeEventTopics, encodeAbiParameters, type Abi } from "viem";
-import { utf8Bytes, explainError, formatEth, colorToHex, hexToColor } from "../src/lib";
+import { utf8Bytes, explainError, formatDuration, formatEth, formatUtc, colorToHex, hexToColor } from "../src/lib";
 import { summarizeReceipt, switchToChain } from "../src/chain";
 import { chainFromNetwork, loadRuntime, type Runtime } from "../src/config";
 // @ts-expect-error plain ESM build script
@@ -21,6 +21,11 @@ describe("helpers", () => {
   });
   it("round-trips RGB colors", () => { expect(colorToHex(hexToColor("#c8102e"))).toBe("#c8102e"); expect(colorToHex(0x0000ff)).toBe("#0000ff"); });
   it("formats wei as ETH", () => { expect(formatEth(1_000_000_000_000_000n)).toBe("0.001 ETH"); expect(formatEth(0n)).toBe("0 ETH"); });
+  it("can display exact wei and deadlines or settlement windows with seconds", () => {
+    expect(formatEth(1n, 18)).toBe("0.000000000000000001 ETH");
+    expect(formatDuration(61n)).toBe("1 min 1 s");
+    expect(formatUtc(61n)).toBe("1970-01-01 00:01:01 UTC");
+  });
   it("explains wallet rejection and contract errors", () => {
     expect(explainError({ code: 4001, message: "User rejected" })).toMatch(/rejected/);
     expect(explainError({ name: "X", cause: { name: "ContractFunctionRevertedError", data: { errorName: "SlotTaken" } } })).toMatch(/took this slot/);
@@ -37,7 +42,11 @@ describe("deployment binding", () => {
     expect(m.network).toEqual(network.network);
     expect(m.walletAddChain).toEqual(network.walletAddChain);
     for (const a of m.assets) expect(createHash("sha256").update(readFileSync(`dist/${a.path}`)).digest("hex")).toBe(a.sha256);
-    expect(m.assets.map((a: { path: string }) => a.path)).toContain("index.html");
+    const paths = m.assets.map((a: { path: string }) => a.path);
+    expect(paths).toEqual(expect.arrayContaining(["index.html", "notices.html", "licenses/bundled-software.txt"]));
+    expect(paths.some((path: string) => path.startsWith("basis/") || path.endsWith(".glb"))).toBe(false);
+    expect(existsSync("dist/basis")).toBe(false);
+    expect(readFileSync("dist/slots/slots-v1.json")).toEqual(readFileSync("public/slots/slots-v1.json"));
   });
   it("loadRuntime refuses a manifest without the contract", async () => {
     const f = vi.fn(async () => new Response(JSON.stringify({ version: 1, contracts: [], network: network.network, chainId: 11155111 })));

@@ -137,7 +137,7 @@ contract ImdChristmasTreeV2 {
 
     function transferOwnership(address nextOwner) external outsideClaim onlyOwner {
         if (nextOwner == address(0)) revert InvalidAddress();
-        if (termsFrozen && nextOwner == judge) revert InvalidConfiguration();
+        if (nextOwner == judge) revert InvalidConfiguration();
         pendingOwner = nextOwner;
         emit OwnershipTransferStarted(owner, nextOwner);
     }

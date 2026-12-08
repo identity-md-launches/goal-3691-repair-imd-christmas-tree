@@ -2,8 +2,8 @@
 // launched Sepolia RPC fixture and a mocked EIP-6963 wallet that rejects every send. Nothing reaches
 // a real chain and nothing is signed.
 //   IMD_PLAYWRIGHT=/path/to/playwright/index.mjs node tests/e2e/review-fixture.mjs
-// Checks: clearing Slot during the availability check opens no wallet request; the wish export reads
-// one block by hash and aborts when that block is replaced; phones list announced EIP-6963 wallets.
+// Checks the closed release against an open chain snapshot, legacy credits and refunds, receipt resumption,
+// hash-pinned wish export, and phone discovery of announced EIP-6963 wallets.
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
@@ -28,6 +28,7 @@ const server = createServer(async (req, res) => {
 await new Promise((r) => server.once("listening", r));
 const BASE = `http://127.0.0.1:${server.address().port}/preview/`;
 const browser = await pw.chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+const mockContext = (options = {}) => browser.newContext({ reducedMotion: "reduce", ...options });
 let failed = 0;
 const check = (name, ok, detail = "") => { if (!ok) failed++; console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? `: ${detail}` : ""}`); };
 
@@ -37,15 +38,15 @@ const HEAD = 12288773n, CONFIRMED = 12288771n;
 const AA = "0x" + "aa".repeat(32), BB = "0x" + "bb".repeat(32);
 
 /** A chain fixture: state, which block hash is canonical at CONFIRMED, and hooks for holding calls. */
-function makeChain({ deadlinePassed = false, wishes = [] } = {}) {
+function makeChain({ deadlinePassed = false, wishes = [], owner, outcome = 0, refundsAvailable = false, contribution = 0n, claimable = 0n } = {}) {
   const now = 1765000000n;
   const c = {
-    canonical: AA, forkText: null, honorHash: true, calls: [], hold: null, onCall: null,
+    canonical: AA, forkText: null, honorHash: true, calls: [], onCall: null, receipt: null,
     state: {
-      owner: "0x2222222222222222222222222222222222222222", pendingOwner: ZERO, feeBeneficiary: "0x3333333333333333333333333333333333333333",
+      owner: owner ?? "0x2222222222222222222222222222222222222222", pendingOwner: ZERO, feeBeneficiary: "0x3333333333333333333333333333333333333333",
       judge: "0x4444444444444444444444444444444444444444", launched: true, deadline: deadlinePassed ? now - 1000n : now + 86400n * 10n,
-      settlementWindow: 86400n * 14n, settlementEnd: 0n, failureRule: 0, failureRuleConfigured: true, judgingPolicySha256: "0x" + "cd".repeat(32),
-      judgingPolicyURI: "", slotData: [slotFile.version, slotSha], outcome: 0, refundsAvailable: false, treasury: 0n, totalClaimable: 0n,
+      settlementWindow: 86400n * 14n, settlementEnd: now + 86400n * 14n - 1000n, failureRule: 0, failureRuleConfigured: true, judgingPolicySha256: "0x" + "cd".repeat(32),
+      judgingPolicyURI: "", slotData: [slotFile.version, slotSha], outcome, refundsAvailable, treasury: outcome === 1 ? 0n : contribution, totalClaimable: claimable,
       prices: [1, 2, 3, 5, 8, 12, 20].map((m) => BigInt(m) * 10n ** 15n), ornamentCount: 0n, wishCount: BigInt(wishes.length),
     },
     wishes, now,
@@ -61,6 +62,12 @@ function makeChain({ deadlinePassed = false, wishes = [] } = {}) {
       case "eth_chainId": return ok("0xaa36a7");
       case "eth_blockNumber": return ok(toHex(HEAD));
       case "eth_getBlockByNumber": { const n = it.params[0] === "latest" ? HEAD : BigInt(it.params[0]); return ok(block(n, n === CONFIRMED ? c.canonical : "0x" + n.toString(16).padStart(64, "0"))); }
+      case "eth_getTransactionReceipt": return ok(c.receipt ? {
+        transactionHash: it.params[0], blockHash: AA, blockNumber: toHex(CONFIRMED),
+        status: c.receipt, from: ACCOUNT, to: CONTRACT, transactionIndex: "0x0",
+        cumulativeGasUsed: "0x5208", effectiveGasPrice: "0x1", gasUsed: "0x5208",
+        logs: [], logsBloom: "0x" + "0".repeat(512), contractAddress: null, type: "0x2",
+      } : null);
       case "eth_getBalance": return ok("0xde0b6b3a7640000");
       case "eth_gasPrice": case "eth_maxPriorityFeePerGas": return ok("0x1");
       case "eth_estimateGas": return ok("0x30000");
@@ -83,13 +90,14 @@ function makeChain({ deadlinePassed = false, wishes = [] } = {}) {
             break;
           }
           case "ornaments": v = [ZERO, 0, 0, 0, ""]; break;
-          case "claimable": case "treasuryContribution": v = 0n; break;
+          case "claimable": v = args[0].toLowerCase() === ACCOUNT ? claimable : 0n; break;
+          case "treasuryContribution": v = args[0].toLowerCase() === ACCOUNT ? contribution : 0n; break;
           case "hasWish": v = false; break;
           case "slotsOf": v = []; break;
-          case "buy": v = undefined; break;
+          case "buy": case "submitWish": case "claim": case "refund": return ok("0x");
           default: v = s[functionName];
         }
-        return ok(functionName === "buy" ? "0x" : encodeFunctionResult({ abi, functionName, result: v }));
+        return ok(encodeFunctionResult({ abi, functionName, result: v }));
       }
       default: return err(-32601, `fixture: ${it.method} unsupported`);
     }
@@ -116,6 +124,8 @@ function walletInit({ account, chainId, name, legacy }) {
   const listeners = {};
   const w = (window.__wallet = { calls: [], chainId, account, added: false, authorized: false });
   const emit = (ev, v) => (listeners[ev] ?? []).forEach((f) => f(v));
+  w.changeAccount = (address) => { w.account = address; emit("accountsChanged", [address]); };
+  w.changeChain = (chainId) => { w.chainId = chainId; emit("chainChanged", chainId); };
   const provider = {
     on: (ev, f) => { (listeners[ev] ??= []).push(f); }, removeListener: (ev, f) => { listeners[ev] = (listeners[ev] ?? []).filter((g) => g !== f); },
     async request({ method, params }) {
@@ -142,13 +152,13 @@ function walletInit({ account, chainId, name, legacy }) {
 }
 
 async function connected(chain, { chainId = "0xaa36a7" } = {}) {
-  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, acceptDownloads: true });
+  const ctx = await mockContext({ viewport: { width: 390, height: 844 }, acceptDownloads: true });
   await ctx.addInitScript(walletInit, { account: ACCOUNT, chainId, name: "IMD Test Wallet", legacy: false });
   const page = await ctx.newPage();
   page.on("pageerror", (e) => console.log("pageerror", String(e)));
   await routeChain(page, chain);
   await page.goto(BASE);
-  await page.getByText("Sales open").waitFor({ timeout: 30000 });
+  await page.getByText("Sales closed", { exact: true }).waitFor({ timeout: 30000 });
   await page.getByRole("button", { name: "Connect" }).click();
   await page.getByRole("button", { name: /IMD Test Wallet/ }).click();
   await page.getByRole("button", { name: /Disconnect/ }).waitFor({ timeout: 15000 });
@@ -156,40 +166,78 @@ async function connected(chain, { chainId = "0xaa36a7" } = {}) {
 }
 
 try {
-  // ---------------- finding 304b…: clearing Slot during the availability check
-  for (const variant of ["clear", "control"]) {
-    const chain = makeChain();
+  const nav = (page, name) => page.getByRole("navigation", { name: "Sections" }).getByRole("button", { name, exact: true });
+  const sends = (page) => page.evaluate(() => window.__wallet.calls.filter((c) => c.method === "eth_sendTransaction").length);
+  {
+    const chain = makeChain({ owner: ACCOUNT });
     const { ctx, page } = await connected(chain);
     const slot = page.getByLabel("Slot", { exact: true });
     await slot.fill("4500");
     const buy = page.getByRole("button", { name: /^Buy for/ });
-    await page.waitForFunction(() => { const b = [...document.querySelectorAll("button")].find((x) => /^Buy for/.test(x.textContent)); return b && !b.disabled; }, null, { timeout: 15000 });
-    let release; const held = new Promise((r) => (release = r));
-    let arrived; const arrival = new Promise((r) => (arrived = r));
-    chain.onCall = async (it) => {
-      if (it.method !== "eth_call") return;
-      const { functionName, args } = decodeFunctionData({ abi, data: it.params[0].data });
-      if (functionName === "ornaments" && Number(args[0]) === 4500) { chain.onCall = null; arrived(); await held; }
-    };
-    await buy.click();
-    await arrival;
-    const checkingShown = await page.getByText("Checking slot availability…").isVisible();
-    const disabledWhileChecking = await buy.isDisabled();
-    await buy.click({ force: true, timeout: 1000 }).catch(() => {}); // a second click during the check
-    if (variant === "clear") await slot.fill("");
-    const fieldBlank = (await slot.inputValue()) === "";
-    release();
-    await page.waitForTimeout(2500);
-    const sims = chain.calls.filter((c) => c.functionName === "buy").length;
-    const sends = await page.evaluate(() => window.__wallet.calls.filter((c) => c.method === "eth_sendTransaction").length);
-    const ornamentChecks = chain.calls.filter((c) => c.functionName === "ornaments").length;
-    if (variant === "clear") {
-      check("finding 304b: during the check Buy is disabled and says 'Checking slot availability…'", checkingShown && disabledWhileChecking, JSON.stringify({ checkingShown, disabledWhileChecking }));
-      check("finding 304b: a second click during the check starts no second check", ornamentChecks === 1, `ornaments() reads: ${ornamentChecks}`);
-      check("finding 304b: clearing Slot during the check sends no simulation and no wallet request", fieldBlank && sims === 0 && sends === 0, JSON.stringify({ fieldBlank, sims, sends }));
-    } else {
-      check("control: an unchanged form after the check simulates buy(4500) once and opens the wallet once", sims === 1 && sends === 1 && ornamentChecks === 1, JSON.stringify({ sims, sends, ornamentChecks, args: chain.calls.find((c) => c.functionName === "buy")?.args?.map(String) }));
+    check("valid slot on a launched round still cannot be purchased", await buy.isDisabled());
+    // Simulate a tampered DOM control. The handler and dispatch still enforce the release.
+    await buy.evaluate((button) => { button.disabled = false; button.click(); });
+    await slot.fill("");
+    await nav(page, "Wish").click();
+    await page.getByRole("textbox", { name: /Wish/ }).fill("Warm coats for everyone");
+    const wish = page.getByRole("button", { name: "Enter wish" });
+    check("valid free wish on a launched round remains closed", await wish.isDisabled());
+    await wish.evaluate((button) => { button.disabled = false; button.click(); });
+    await nav(page, "Owner").click();
+    check("owner sees ownership controls with no setup or launch shortcut",
+      await page.getByRole("button", { name: "Offer ownership" }).count() === 1 &&
+      await page.getByRole("button", { name: /launch|approve|set deadline|commit this site/i }).count() === 0);
+    check("no availability check, sale simulation or wallet send", await sends(page) === 0 &&
+      !chain.calls.some(({ functionName }) => ["ornaments", "buy", "submitWish", "launch", "setFailureRule"].includes(functionName)));
+    await ctx.close();
+  }
+
+  for (const { outcome, available } of [{ outcome: 0, available: false }, { outcome: 2, available: true }, { outcome: 1, available: false }]) {
+    const chain = makeChain({ outcome, refundsAvailable: available, contribution: 600000000000000n, claimable: 250000000000000n });
+    const { ctx, page } = await connected(chain);
+    await nav(page, "Account").click();
+    const refundable = page.getByTestId("refundable");
+    const contingent = page.getByTestId("contingent");
+    await refundable.waitFor();
+    const refund = page.getByRole("button", { name: /Request refund/ });
+    const claim = page.getByRole("button", { name: /^Claim / });
+    check(`refund display for V1 outcome ${outcome}`, await refundable.innerText() === (available ? "0.0006 ETH" : "0 ETH") &&
+      await contingent.innerText() === (outcome === 0 ? "0.0006 ETH" : "0 ETH") && await refund.isEnabled() === available);
+    check(`claim stays enabled for V1 outcome ${outcome}`, await claim.isEnabled());
+    if (available) {
+      await refund.click();
+      await page.locator(".tx.error").waitFor();
+      await claim.click();
+      await page.locator(".tx.error").waitFor();
+      check("refund and claim reach mock signing, with wallet rejection and no live write", await sends(page) === 2 &&
+        chain.calls.some(({ functionName }) => functionName === "refund") && chain.calls.some(({ functionName }) => functionName === "claim"));
+      await page.evaluate(() => window.__wallet.changeChain("0x1"));
+      await page.getByRole("button", { name: "Switch to Sepolia" }).waitFor();
+      await claim.waitFor();
+      check("network change disables both account writes", await claim.isDisabled() && await refund.isDisabled());
+      await page.evaluate(() => window.__wallet.changeAccount("0x5555555555555555555555555555555555555555"));
+      await page.getByRole("button", { name: "Claim 0 ETH" }).waitFor();
+      check("new account does not display previous wallet credits", await refundable.innerText() === "0 ETH");
     }
+    await ctx.close();
+  }
+
+  for (const { reason, status, phase } of [
+    { reason: "cancelled", status: "0x1", phase: "cancelled" },
+    { reason: "repriced", status: "0x0", phase: "reverted" },
+  ]) {
+    const chain = makeChain();
+    chain.receipt = status;
+    const ctx = await mockContext();
+    const page = await ctx.newPage();
+    await routeChain(page, chain);
+    await page.goto(BASE);
+    await page.evaluate(({ reason, hash }) => localStorage.setItem("imd-tree-pending-tx",
+      JSON.stringify({ hash, label: "Request refund", functionName: "refund", reason })), { reason, hash: BB });
+    await page.reload();
+    await page.locator(`.tx.${phase}`).waitFor();
+    check(`reload resumes ${reason} refund as ${phase} and clears terminal receipt`,
+      await page.evaluate(() => localStorage.getItem("imd-tree-pending-tx")) === null);
     await ctx.close();
   }
 
@@ -197,7 +245,7 @@ try {
   for (const variant of ["node refuses stale hash", "node ignores hash (serves fork)", "no reorg"]) {
     const chain = makeChain({ deadlinePassed: true, wishes: ["Warm coats for everyone"] });
     chain.honorHash = variant === "node refuses stale hash";
-    const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, acceptDownloads: true });
+    const ctx = await mockContext({ viewport: { width: 390, height: 844 }, acceptDownloads: true });
     const page = await ctx.newPage();
     await routeChain(page, chain);
     await page.goto(BASE);
@@ -231,12 +279,12 @@ try {
   const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
   for (const mode of ["eip6963 only", "eip6963 + window.ethereum", "no provider", "desktop no provider"]) {
     const phone = mode !== "desktop no provider";
-    const ctx = await browser.newContext({ viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 }, userAgent: phone ? IPHONE : undefined, isMobile: phone, hasTouch: phone });
+    const ctx = await mockContext({ viewport: phone ? { width: 390, height: 844 } : { width: 1440, height: 900 }, userAgent: phone ? IPHONE : undefined, isMobile: phone, hasTouch: phone });
     if (mode.startsWith("eip6963")) await ctx.addInitScript(walletInit, { account: ACCOUNT, chainId: "0x1", name: "Review Wallet", legacy: mode.includes("window.ethereum") });
     const page = await ctx.newPage();
     await routeChain(page, makeChain());
     await page.goto(BASE);
-    await page.getByText("Sales open").waitFor({ timeout: 30000 });
+    await page.getByText("Sales closed", { exact: true }).waitFor({ timeout: 30000 });
     await page.getByRole("button", { name: "Connect" }).click();
     await page.locator("dialog.sheet .row").first().waitFor();
     const rows = await page.locator("dialog.sheet .row").allInnerTexts();

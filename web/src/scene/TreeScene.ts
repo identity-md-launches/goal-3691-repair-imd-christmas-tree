@@ -1,9 +1,9 @@
-// The shared tree: Balsam Fir (vinish.dev, CC BY 4.0) in two meshopt LODs, branch-hung instanced
-// ornaments (one InstancedMesh per kind and detail level, picked per instance), slot markers,
-// snow, warm lights, gifts, the unsold IMD topper and a subtle bloom.
+// The shared tree: Balsam Fir (vinish.dev, CC BY 4.0) in two meshopt glTF LODs with external WebP
+// textures, branch-hung instanced ornaments (one InstancedMesh per kind and detail level, picked per
+// slot), slot markers, falling snow, warm fairy lights, the IMD star, a subtle bloom, the courtyard
+// (courtyard.ts) and the decorative frogs (frogs.ts, never picked or counted).
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { KTX2Loader } from "three/examples/jsm/loaders/KTX2Loader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
@@ -12,9 +12,12 @@ import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { pickSlot, type SlotFile } from "./slots";
+import { buildCourtyard } from "./courtyard";
+import { FrogTroupe } from "./frogs";
 
-/** Same-origin Basis Universal transcoder (copied from three/examples/jsm/libs/basis at build). */
-export const BASIS_TRANSCODER_PATH = "./basis/";
+export type ViewName = "front" | "side" | "rear" | "close";
+/** Tree base at y = 0; the star tip is at about 11.5 m. */
+const TREE_TOP = 11.55, TREE_R = 3.1, TARGET_Y = TREE_TOP / 2;
 
 export interface SceneOrnament { slot: number; kind: number; color: number }
 export interface SceneStats { drawCalls: number; triangles: number; lod: number }
@@ -72,12 +75,13 @@ function kindMaterial(kind: number) {
 export class TreeScene {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
-  readonly camera = new THREE.PerspectiveCamera(42, 1, 0.05, 200);
+  readonly camera = new THREE.PerspectiveCamera(40, 1, 0.05, 400);
   readonly controls: OrbitControls;
   private composer: EffectComposer;
   private bloom: UnrealBloomPass;
   private treeLod = new THREE.LOD();
   private ornamentLod = new THREE.LOD();
+  private ornamentVisuals: SceneOrnament[] = [];
   /** per kind: [near, far] instanced meshes; instance index i maps to slotsByKind[kind][i] */
   private kindMeshes = new Map<number, [THREE.InstancedMesh, THREE.InstancedMesh]>();
   private slotsByKind = new Map<number, number[]>();
@@ -85,9 +89,15 @@ export class TreeScene {
   /** Unobstructed part of the canvas in CSS px (between the header and the panel). */
   private visible: { x0: number; y0: number; x1: number; y1: number } | null = null;
   private focused = false;
-  private ktx2: KTX2Loader | null = null;
+  private frogs: FrogTroupe;
+  private fairy: THREE.InstancedMesh | null = null;
+  private fairyBase: THREE.Color[] = [];
+  private fly: { from: THREE.Vector3; to: THREE.Vector3; tFrom: THREE.Vector3; tTo: THREE.Vector3; t: number } | null = null;
+  private view: ViewName = "front";
+  private clock = 0;
+  onRendered: (count: number) => void = () => {};
   private markers: THREE.InstancedMesh | null = null;
-  private preview: THREE.Mesh | null = null;
+  private preview: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial> | null = null;
   private highlight: THREE.Mesh;
   private snow: THREE.Points;
   private raycaster = new THREE.Raycaster();
@@ -95,80 +105,103 @@ export class TreeScene {
   private reducedMotion: boolean;
   private frame = 0;
   private running = true;
+  private disposed = false;
+  private needsRender = true;
+  private invalidate = () => { this.needsRender = true; };
+  private environmentTarget: THREE.WebGLRenderTarget;
   private down = { x: 0, y: 0 };
-  frameTimes: number[] = [];
   onPick: (slot: number, sold: boolean) => void = () => {};
   pickEmpty = false;
 
   constructor(private canvas: HTMLCanvasElement) {
     this.reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75));
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, matchMedia("(max-width: 760px)").matches ? 1.5 : 1.75));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
-    this.scene.background = new THREE.Color(0x020604);
-    this.scene.fog = new THREE.FogExp2(0x020604, 0.022);
+    this.renderer.toneMappingExposure = 1.1;
+    const night = new THREE.Color(0x06141a);
+    this.scene.background = night;
+    this.scene.fog = new THREE.FogExp2(night, 0.0105);
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.35;
+    const room = new RoomEnvironment();
+    this.environmentTarget = pmrem.fromScene(room, 0.04);
+    room.dispose();
+    pmrem.dispose();
+    this.scene.environment = this.environmentTarget.texture;
+    this.scene.environmentIntensity = 0.32;
 
-    this.camera.position.set(0, 6.2, 17);
     this.controls = new OrbitControls(this.camera, canvas);
-    this.controls.target.set(0, 5, 0);
-    this.controls.enableDamping = true;
-    this.controls.minDistance = 0.6;
-    this.controls.maxDistance = 34;
-    this.controls.maxPolarAngle = Math.PI * 0.56;
+    this.controls.addEventListener("change", this.invalidate);
+    this.controls.enableDamping = !this.reducedMotion;
+    this.controls.minDistance = 0.8;
+    this.controls.maxDistance = 80;
+    this.controls.maxPolarAngle = Math.PI * 0.52;
     this.controls.autoRotate = !this.reducedMotion;
-    this.controls.autoRotateSpeed = 0.35;
-    canvas.addEventListener("pointerdown", (e) => { this.down = { x: e.clientX, y: e.clientY }; this.controls.autoRotate = false; });
-    canvas.addEventListener("pointerup", (e) => { if (Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 6) this.pickAt(e.clientX, e.clientY); });
+    this.controls.autoRotateSpeed = 0.25;
+    this.controls.target.set(0, TARGET_Y, 0);
+    this.camera.position.set(0, TARGET_Y + 2, 30);
+    canvas.addEventListener("pointerdown", this.pointerDown);
+    canvas.addEventListener("pointerup", this.pointerUp);
 
-    // night lighting: emerald sky, gold key, warm fill
-    this.scene.add(new THREE.HemisphereLight(0x2c8a5a, 0x050302, 0.55));
-    const key = new THREE.DirectionalLight(0xffd27a, 1.6); key.position.set(6, 12, 8); this.scene.add(key);
-    const rim = new THREE.DirectionalLight(0x3cc88a, 0.7); rim.position.set(-8, 6, -6); this.scene.add(rim);
-    const warm = new THREE.PointLight(0xffb347, 18, 9, 1.6); warm.position.set(0, 4, 2.5); this.scene.add(warm);
+    // midnight lighting: emerald sky, cool moonlight from behind, warm gold key, lantern pools
+    this.scene.add(new THREE.HemisphereLight(0x6caa8d, 0x181b17, 0.75));
+    const moon = new THREE.DirectionalLight(0xb1cbff, 0.65); moon.position.set(-10, 14, -12); this.scene.add(moon);
+    const key = new THREE.DirectionalLight(0xffe1b4, 1.05); key.position.set(7, 11, 9); this.scene.add(key);
+    const inner = new THREE.PointLight(0xffbd76, 8, 8, 1.6); inner.position.set(0, 4, 0); this.scene.add(inner);
 
-    // ground with snow
-    const ground = new THREE.Mesh(new THREE.CircleGeometry(30, 48), new THREE.MeshStandardMaterial({ color: 0xdfe8e4, roughness: 0.92, metalness: 0 }));
-    ground.rotation.x = -Math.PI / 2; this.scene.add(ground);
+    const court = buildCourtyard();
+    this.scene.add(court.group);
+    for (const p of court.lanternLights) { const l = new THREE.PointLight(0xffbf66, 7, 9, 1.8); l.position.copy(p); this.scene.add(l); }
+    this.frogs = new FrogTroupe(court.giftSpots);
+    this.scene.add(this.frogs.group);
 
     this.scene.add(this.treeLod, this.ornamentLod);
-    this.addWarmLights();
-    this.addGifts();
+    this.addFairyLights();
     this.addTopper();
     this.snow = this.makeSnow();
     this.scene.add(this.snow);
 
-    this.highlight = new THREE.Mesh(new THREE.TorusGeometry(S * 1.9, S * 0.18, 8, 28), new THREE.MeshBasicMaterial({ color: 0xffd36b }));
+    this.highlight = new THREE.Mesh(new THREE.TorusGeometry(S * 1.9, S * 0.18, 8, 28), new THREE.MeshBasicMaterial({ color: new THREE.Color(0xffd36b).multiplyScalar(1.6) }));
     this.highlight.visible = false;
     this.scene.add(this.highlight);
 
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.55, 0.45, 0.82);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.32, 0.45, 0.9);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new OutputPass());
     this.resize();
     addEventListener("resize", this.resize);
+    if (this.reducedMotion) this.frogs.update(2.5, this.camera); // one still pose
+    this.setView("front", false);
     this.loop();
   }
 
   async loadTree(urls: readonly string[], onProgress?: (p: number) => void) {
-    this.ktx2 = new KTX2Loader().setTranscoderPath(BASIS_TRANSCODER_PATH).detectSupport(this.renderer);
-    const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).setKTX2Loader(this.ktx2);
+    // glTF + .bin + external same-origin WebP textures; meshopt geometry. No KTX2/Basis path.
+    const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
     const [near, far] = await Promise.all(urls.map((u, i) => loader.loadAsync(u, (e) => i === 0 && e.total && onProgress?.(e.loaded / e.total))));
-    for (const [gltf, dist] of [[near, 0], [far, 22]] as const) {
+    if (this.disposed) {
+      this.disposeMeshes(near.scene);
+      this.disposeMeshes(far.scene);
+      return;
+    }
+    for (const [gltf, dist] of [[near, 0], [far, 27]] as const) {
       gltf.scene.traverse((o) => {
         const m = o as THREE.Mesh;
         if (!m.isMesh) return;
         const mat = m.material as THREE.MeshStandardMaterial;
-        if (m.name.includes("Needles")) { mat.side = THREE.DoubleSide; mat.alphaToCoverage = true; mat.color.multiplyScalar(0.85); }
-        mat.envMapIntensity = 0.5;
+        if (m.name.includes("Needles")) {
+          // dense dark-green needles: alpha cut-out from the WebP alpha channel, double sided
+          mat.side = THREE.DoubleSide; mat.alphaTest = 0.22; mat.color.setRGB(0.43, 0.74, 0.35);
+        }
+        if (m.name.includes("Trunk")) mat.color.setRGB(0.85, 0.72, 0.6); // keep the bark brown under the green light
+        mat.envMapIntensity = 0.45;
+        m.raycast = () => {}; // picking uses the slot file, never the render meshes
       });
       this.treeLod.addLevel(gltf.scene, dist);
     }
+    this.invalidate();
   }
 
   setSlots(slots: SlotFile) {
@@ -180,11 +213,17 @@ export class TreeScene {
     for (let i = 0; i < slots.count; i++) { const r = slots.slots[i]; m.makeTranslation(r[3], r[4], r[5]); this.markers.setMatrixAt(i, m); }
     this.markers.visible = false;
     this.scene.add(this.markers);
+    this.invalidate();
   }
 
   /** Rebuild all ornaments from confirmed chain state (or a labelled fixture). */
   setOrnaments(list: SceneOrnament[]) {
     if (!this.slots) return;
+    const previous = this.ornamentVisuals;
+    if (this.ornamentLod.levels.length && previous.length === list.length && list.every((item, i) =>
+      item.slot === previous[i].slot && item.kind === previous[i].kind && item.color === previous[i].color,
+    )) return;
+    this.ornamentVisuals = list;
     this.clearOrnamentLevels();
     this.soldSlots = list.map((o) => o.slot);
     const nearGroup = new THREE.Group(), farGroup = new THREE.Group();
@@ -207,7 +246,10 @@ export class TreeScene {
       this.slotsByKind.set(kind, items.map((o) => o.slot));
     }
     this.ornamentLod.addLevel(nearGroup, 0);
-    this.ornamentLod.addLevel(farGroup, 18);
+    // Keep the lighter instances in the overview when the tree is crowded.
+    this.ornamentLod.addLevel(farGroup, list.length >= 1000 ? 11 : 24, 0.08);
+    this.invalidate();
+    this.onRendered(this.renderedOrnaments());
     // markers: hide sold slots
     if (this.markers) {
       const sold = new Set(list.map((o) => o.slot));
@@ -238,6 +280,12 @@ export class TreeScene {
     this.kindMeshes.clear(); this.slotsByKind.clear();
   }
 
+  /** Ornament instances drawn in the LOD level currently shown (the figure the page displays). */
+  renderedOrnaments() {
+    const lvl = this.ornamentLod.levels[this.ornamentLod.getCurrentLevel()] ?? this.ornamentLod.levels[0];
+    return lvl ? lvl.object.children.reduce((n, c) => n + (c as THREE.InstancedMesh).count, 0) : 0;
+  }
+
   /** Visible ornament instances in each ornament LOD level (for checks). */
   ornamentCounts() {
     return { children: this.ornamentLod.children.length, levels: this.ornamentLod.levels.map((l) => l.object.children.reduce((n, c) => n + (c as THREE.InstancedMesh).count, 0)) };
@@ -253,11 +301,13 @@ export class TreeScene {
     if (panel && panel.width > 0) { if (panel.width >= w * 0.6) y1 = Math.max(headerBottom + 80, panel.top); else x1 = Math.max(80, panel.left); }
     this.visible = { x0: 0, y0: Math.max(0, headerBottom), x1, y1 };
     this.applyViewOffset();
+    if (!this.focused) this.setView(this.view, false);
   }
 
   private applyViewOffset() {
+    this.invalidate();
     const w = this.canvas.clientWidth || innerWidth, h = this.canvas.clientHeight || innerHeight, v = this.visible;
-    if (!this.focused || !v) { this.camera.clearViewOffset(); return; }
+    if (!v) { this.camera.clearViewOffset(); return; }
     const cx = (v.x0 + v.x1) / 2, cy = (v.y0 + v.y1) / 2;
     this.camera.setViewOffset(w, h, w / 2 - cx, h / 2 - cy, w, h);
   }
@@ -269,15 +319,23 @@ export class TreeScene {
     return { x: r.left + ((p.x + 1) / 2) * r.width, y: r.top + ((1 - p.y) / 2) * r.height };
   }
 
-  setPickEmpty(on: boolean) { this.pickEmpty = on; if (this.markers) this.markers.visible = on; }
+  setPickEmpty(on: boolean) { this.pickEmpty = on; if (this.markers) this.markers.visible = on; this.invalidate(); }
 
   setPreview(slot: number | null, kind: number, color: number) {
-    if (this.preview) { this.scene.remove(this.preview); this.preview.geometry.dispose(); this.preview = null; }
+    this.invalidate();
+    if (this.preview) {
+      this.scene.remove(this.preview);
+      this.preview.geometry.dispose();
+      this.preview.material.dispose();
+      this.preview = null;
+    }
     if (slot == null || !this.slots) return;
     const r = this.slots.slots[slot];
     const mat = kindMaterial(kind); mat.color.setHex(color).convertSRGBToLinear();
     mat.emissive = new THREE.Color(0x705010); mat.emissiveIntensity = 0.6;
-    this.preview = new THREE.Mesh(kindGeometries(kind)[0], mat);
+    const [near, far] = kindGeometries(kind);
+    if (far !== near) far.dispose();
+    this.preview = new THREE.Mesh(near, mat);
     this.preview.position.set(r[3], r[4], r[5]); this.preview.rotation.set(r[6], r[7], r[8]);
     this.preview.scale.setScalar(1.25);
     this.scene.add(this.preview);
@@ -285,7 +343,8 @@ export class TreeScene {
 
   /** Highlight a slot and fly the camera to it. */
   focusSlot(slot: number | null, fly = true) {
-    if (slot == null || !this.slots) { this.highlight.visible = false; return; }
+    this.invalidate();
+    if (slot == null || !this.slots) { this.highlight.visible = false; this.focused = false; return; }
     const r = this.slots.slots[slot];
     const pos = new THREE.Vector3(r[3], r[4], r[5]);
     this.highlight.position.copy(pos);
@@ -300,12 +359,39 @@ export class TreeScene {
     this.controls.autoRotate = false;
     this.focused = true;
     this.applyViewOffset();
-    this.controls.target.copy(pos);
-    this.camera.position.copy(pos).addScaledVector(out, dist).add(new THREE.Vector3(0, dist * 0.18, 0));
-    this.controls.update();
+    this.flyTo(pos.clone().addScaledVector(out, dist).add(new THREE.Vector3(0, dist * 0.18, 0)), pos, true);
   }
 
-  resetView() { this.focused = false; this.applyViewOffset(); this.controls.target.set(0, 5, 0); this.camera.position.set(0, 6.2, 17); this.controls.update(); }
+  /** Distance that fits the whole tree and star inside the unobstructed part of the canvas. */
+  fitDistance() {
+    const w = this.canvas.clientWidth || innerWidth, h = this.canvas.clientHeight || innerHeight, v = this.visible ?? { x0: 0, y0: 0, x1: w, y1: h };
+    const t = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const dv = (TREE_TOP / 2) * 1.12 / (t * Math.max(0.2, (v.y1 - v.y0) / h));
+    const dh = TREE_R * 1.2 / (t * Math.max(0.2, (v.x1 - v.x0) / h));
+    return Math.max(dv, dh) + TREE_R * 0.6;
+  }
+
+  /** Front, side and rear frame the whole tree; close looks into the branches at mid height. */
+  setView(name: ViewName, animate = true) {
+    this.invalidate();
+    this.view = name;
+    this.focused = false; this.highlight.visible = this.highlight.visible && name === "close";
+    const az = name === "side" ? Math.PI / 2 : name === "rear" ? Math.PI : name === "close" ? 0.5 : 0;
+    const target = name === "close" ? new THREE.Vector3(0, 4.6, 0) : new THREE.Vector3(0, TARGET_Y, 0);
+    const d = name === "close" ? 6.2 : this.fitDistance();
+    const el = name === "close" ? 0.12 : 0.1;
+    const pos = new THREE.Vector3(Math.sin(az) * Math.cos(el) * d, target.y + Math.sin(el) * d, Math.cos(az) * Math.cos(el) * d);
+    this.controls.maxDistance = Math.max(80, this.fitDistance() * 1.6);
+    this.flyTo(pos, target, animate);
+  }
+
+  private flyTo(pos: THREE.Vector3, target: THREE.Vector3, animate: boolean) {
+    if (!animate || this.reducedMotion) { this.fly = null; this.camera.position.copy(pos); this.controls.target.copy(target); this.controls.update(); return; }
+    this.fly = { from: this.camera.position.clone(), to: pos, tFrom: this.controls.target.clone(), tTo: target, t: 0 };
+  }
+
+  get currentView() { return this.view; }
+  resetView() { this.focusSlot(null); this.setView("front"); }
 
   /** Map a screen point to a slot: Raycaster builds the ray, pickSlot resolves it (same at every LOD). */
   pickAt(clientX: number, clientY: number) {
@@ -329,35 +415,36 @@ export class TreeScene {
     return { drawCalls: this.renderer.info.render.calls, triangles: this.renderer.info.render.triangles, lod: this.treeLod.getCurrentLevel() };
   }
 
-  private addWarmLights() {
-    const n = 420, geo = new THREE.SphereGeometry(0.03, 6, 4);
-    const mat = new THREE.MeshBasicMaterial({ color: 0xffc469 });
-    const im = new THREE.InstancedMesh(geo, mat, n), m = new THREE.Matrix4();
-    for (let i = 0; i < n; i++) {
-      const t = i / n, y = 0.9 + t * 9.2, r = (1 - t) * 2.45 + 0.15, a = t * Math.PI * 2 * 9;
-      m.makeTranslation(Math.cos(a) * r, y, Math.sin(a) * r); im.setMatrixAt(i, m);
-    }
-    this.scene.add(im);
+  /** Frog feet heights (for the grounding check). */
+  frogFeet() { return this.frogs.feet(); }
+
+  /** Pause rendering while the tab is hidden. */
+  setRunning(on: boolean) {
+    if (this.disposed || on === this.running) return;
+    this.running = on;
+    if (on) { this.last = performance.now(); this.invalidate(); this.loop(); } else cancelAnimationFrame(this.frame);
   }
 
-  private addGifts() {
-    const colors = [0x0d6b46, 0xc99a2e, 0x7a1222, 0x0f3d2c, 0xe6c25a, 0x173f6b];
-    const ribbon = new THREE.MeshStandardMaterial({ color: 0xffd36b, metalness: 0.9, roughness: 0.25 });
-    for (let i = 0; i < 9; i++) {
-      const a = (i / 9) * Math.PI * 2 + 0.3, r = 2.2 + (i % 3) * 0.55, s = 0.45 + ((i * 37) % 5) * 0.08;
-      const g = new THREE.Group();
-      const box = new THREE.Mesh(new THREE.BoxGeometry(s, s * 0.8, s), new THREE.MeshStandardMaterial({ color: colors[i % colors.length], roughness: 0.5, metalness: 0.1 }));
-      const b1 = new THREE.Mesh(new THREE.BoxGeometry(s * 1.02, s * 0.82, s * 0.14), ribbon);
-      const b2 = new THREE.Mesh(new THREE.BoxGeometry(s * 0.14, s * 0.82, s * 1.02), ribbon);
-      g.add(box, b1, b2); g.position.set(Math.cos(a) * r, s * 0.4, Math.sin(a) * r); g.rotation.y = a * 1.7;
-      this.scene.add(g);
+  /** Warm fairy lights wound round the canopy in three garlands; they twinkle unless motion is reduced. */
+  private addFairyLights() {
+    const n = 480, geo = new THREE.SphereGeometry(0.025, 6, 4);
+    const im = new THREE.InstancedMesh(geo, new THREE.MeshBasicMaterial({ color: 0xffffff }), n), m = new THREE.Matrix4();
+    const warm = [0xffc469, 0xffd98c, 0xffb04a, 0xfff0c8];
+    for (let i = 0; i < n; i++) {
+      const g = i % 3, t = Math.floor(i / 3) / (n / 3), y = 0.9 + t * 9.4, r = (1 - t) * 2.5 + 0.16, a = t * Math.PI * 2 * 8 + g * 2.1;
+      m.makeTranslation(Math.cos(a) * r, y, Math.sin(a) * r); im.setMatrixAt(i, m);
+      const c = new THREE.Color(warm[i % warm.length]).multiplyScalar(1.9); this.fairyBase.push(c); im.setColorAt(i, c);
     }
+    im.raycast = () => {};
+    this.fairy = im;
+    this.scene.add(im);
   }
 
   private addTopper() {
     const geo = new THREE.ExtrudeGeometry(starShape(0.42, 0.18), { depth: 0.1, bevelEnabled: true, bevelSize: 0.03, bevelThickness: 0.03, bevelSegments: 2 }).center();
-    const star = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xffcf5a, metalness: 1, roughness: 0.2, emissive: 0xffa21a, emissiveIntensity: 0.55 }));
+    const star = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0xffcf5a, metalness: 1, roughness: 0.2, emissive: 0xffa21a, emissiveIntensity: 0.36 }));
     star.position.set(0, 11.05, 0);
+    const starGlow = new THREE.PointLight(0xffc04a, 2, 5, 2); starGlow.position.set(0, 11, 0.6); this.scene.add(starGlow);
     const cv = document.createElement("canvas"); cv.width = 256; cv.height = 128;
     const ctx = cv.getContext("2d")!;
     ctx.fillStyle = "#1a1203"; ctx.font = "700 84px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText("IMD", 128, 68);
@@ -368,12 +455,14 @@ export class TreeScene {
   }
 
   private makeSnow() {
-    const n = 1600, pos = new Float32Array(n * 3);
+    const n = 1200, pos = new Float32Array(n * 3);
     let s = 7;
     const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
-    for (let i = 0; i < n; i++) { pos[i * 3] = (rnd() - 0.5) * 30; pos[i * 3 + 1] = rnd() * 16; pos[i * 3 + 2] = (rnd() - 0.5) * 30; }
+    for (let i = 0; i < n; i++) { pos[i * 3] = (rnd() - 0.5) * 44; pos[i * 3 + 1] = rnd() * 18; pos[i * 3 + 2] = (rnd() - 0.5) * 44; }
     const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    return new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffffff, size: 0.06, transparent: true, opacity: 0.8, depthWrite: false }));
+    const p = new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffffff, size: 0.04, transparent: true, opacity: 0.65, depthWrite: false }));
+    p.raycast = () => {};
+    return p;
   }
 
   private resize = () => {
@@ -382,6 +471,8 @@ export class TreeScene {
     this.composer.setSize(w, h);
     this.bloom.resolution.set(w / 2, h / 2);
     this.camera.aspect = w / h;
+    // Frame the tree in the shallower phone stage without moving behind the distant scenery.
+    this.camera.fov = w <= 760 ? 72 : 40;
     this.camera.updateProjectionMatrix();
     this.applyViewOffset();
   };
@@ -390,22 +481,140 @@ export class TreeScene {
   private loop = () => {
     if (!this.running) return;
     this.frame = requestAnimationFrame(this.loop);
-    const now = performance.now(), dt = Math.min(0.05, (now - this.last) / 1000);
-    this.frameTimes.push(now - this.last); if (this.frameTimes.length > 600) this.frameTimes.shift();
+    if (this.reducedMotion && !this.needsRender) return;
+    const now = performance.now(), elapsed = (now - this.last) / 1000, dt = Math.min(0.05, elapsed);
     this.last = now;
     if (!this.reducedMotion) {
+      this.clock += dt;
       const p = this.snow.geometry.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < p.count; i++) { let y = p.getY(i) - dt * 0.6; if (y < 0) y += 16; p.setY(i, y); }
+      for (let i = 0; i < p.count; i++) { let y = p.getY(i) - dt * 0.6; if (y < 0) y += 18; p.setY(i, y); }
       p.needsUpdate = true;
       if (this.preview) this.preview.rotation.y += dt * 1.2;
+      this.frogs.update(this.clock, this.camera);
+      if (this.fairy && this.frame % 3 === 0) {
+        const c = new THREE.Color();
+        for (let i = 0; i < this.fairyBase.length; i++) { const k = 0.75 + 0.25 * Math.sin(this.clock * 2.2 + i * 1.7); this.fairy.setColorAt(i, c.copy(this.fairyBase[i]).multiplyScalar(k)); }
+        this.fairy.instanceColor!.needsUpdate = true;
+      }
+    } else this.frogs.update(2.5, this.camera);
+    if (this.fly) {
+      this.fly.t = Math.min(1, this.fly.t + elapsed / 0.7);
+      const k = this.fly.t * this.fly.t * (3 - 2 * this.fly.t);
+      this.camera.position.lerpVectors(this.fly.from, this.fly.to, k);
+      this.controls.target.lerpVectors(this.fly.tFrom, this.fly.tTo, k);
+      if (this.fly.t >= 1) this.fly = null;
     }
     this.controls.update();
     this.treeLod.update(this.camera);
+    const lvl = this.ornamentLod.getCurrentLevel();
     this.ornamentLod.update(this.camera);
+    if (lvl !== this.ornamentLod.getCurrentLevel()) this.onRendered(this.renderedOrnaments());
     this.renderer.info.reset();
     this.renderer.info.autoReset = false;
     this.composer.render();
+    this.needsRender = false;
   };
 
-  dispose() { this.running = false; cancelAnimationFrame(this.frame); removeEventListener("resize", this.resize); this.controls.dispose(); this.ktx2?.dispose(); this.renderer.dispose(); }
+  /** The browser probe receives snapshots and read methods, without scene or WebGL mutation APIs. */
+  diagnostics() {
+    const scene = this;
+    const gl = this.renderer.getContext();
+    const context = Object.freeze({
+      getExtension: (name: string) => {
+        if (name !== "WEBGL_debug_renderer_info") return null;
+        const extension = gl.getExtension(name);
+        return extension ? Object.freeze({ UNMASKED_RENDERER_WEBGL: extension.UNMASKED_RENDERER_WEBGL }) : null;
+      },
+      getParameter: (name: number) => gl.getParameter(name),
+      isContextLost: () => gl.isContextLost(),
+    });
+    let slotRows: readonly (readonly number[])[] | null = null;
+    return Object.freeze({
+      renderer: Object.freeze({ getContext: () => context }),
+      get controls() {
+        return Object.freeze({
+          autoRotate: scene.controls.autoRotate,
+          target: scene.controls.target.clone(),
+          getAzimuthalAngle: () => scene.controls.getAzimuthalAngle(),
+        });
+      },
+      get camera() { return Object.freeze({ position: scene.camera.position.clone() }); },
+      get treeLod() {
+        return { levels: scene.treeLod.levels.map(({ object }) => ({
+          object: { traverse: (visit: (mesh: unknown) => void) => {
+            object.traverse((node) => {
+              const mesh = node as THREE.Mesh;
+              if (!mesh.isMesh) return;
+              const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+              visit({ isMesh: true, material: materials.map((material) => {
+                const image = (material as THREE.MeshStandardMaterial).map?.image as { width: number; height: number } | undefined;
+                return image ? { map: { image: { width: image.width, height: image.height } } } : {};
+              }) });
+            });
+          } },
+        })) };
+      },
+      get slots() {
+        if (!scene.slots) return null;
+        slotRows ??= Object.freeze(scene.slots.slots.map((row) => Object.freeze([...row])));
+        return Object.freeze({ slots: slotRows });
+      },
+      get soldSlots() { return [...scene.soldSlots]; },
+      get pickEmpty() { return scene.pickEmpty; },
+      get highlight() { return { visible: scene.highlight.visible }; },
+      stats: () => scene.stats(),
+      ornamentCounts: () => scene.ornamentCounts(),
+      project: (x: number, y: number, z: number) => scene.project(x, y, z),
+      frogFeet: () => scene.frogFeet(),
+    });
+  }
+
+  private pointerDown = (e: PointerEvent) => {
+    this.down = { x: e.clientX, y: e.clientY };
+    this.controls.autoRotate = false;
+    this.fly = null;
+  };
+
+  private pointerUp = (e: PointerEvent) => {
+    if (Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 6) this.pickAt(e.clientX, e.clientY);
+  };
+
+  private disposeMeshes(root: THREE.Object3D) {
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
+    const textures = new Set<THREE.Texture>();
+    const images = new Set<ImageBitmap>();
+    root.traverse((node) => {
+      const mesh = node as THREE.Mesh;
+      if (mesh.geometry) geometries.add(mesh.geometry);
+      if ((node as THREE.InstancedMesh).isInstancedMesh) (node as THREE.InstancedMesh).dispose();
+      for (const material of [mesh.material].flat()) if (material) materials.add(material);
+    });
+    for (const material of materials) {
+      for (const value of Object.values(material)) if (value?.isTexture) textures.add(value);
+      material.dispose();
+    }
+    for (const texture of textures) {
+      if (typeof ImageBitmap !== "undefined" && texture.image instanceof ImageBitmap) images.add(texture.image);
+      texture.dispose();
+    }
+    for (const image of images) image.close();
+    for (const geometry of geometries) geometry.dispose();
+  }
+
+  dispose() {
+    this.disposed = true;
+    this.running = false;
+    cancelAnimationFrame(this.frame);
+    removeEventListener("resize", this.resize);
+    this.canvas.removeEventListener("pointerdown", this.pointerDown);
+    this.canvas.removeEventListener("pointerup", this.pointerUp);
+    this.controls.removeEventListener("change", this.invalidate);
+    this.controls.dispose();
+    this.disposeMeshes(this.scene);
+    this.environmentTarget.dispose();
+    for (const pass of this.composer.passes) pass.dispose();
+    this.composer.dispose();
+    this.renderer.dispose();
+  }
 }
